@@ -40,7 +40,7 @@ def session(path):
 def package():
     out = io.BytesIO()
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as bundle:
-        for name in ['lambda_api.py', 'api_usage.py', 'observation_index.py', 'public_data_policy.py', 'research_exports.py', 'research_state.py', 'research_keys.py', 'research_key_admin.py']:
+        for name in ['lambda_api.py', 'api_usage.py', 'observation_index.py', 'partitioned_silver.py', 'public_data_policy.py', 'research_exports.py', 'research_state.py', 'research_keys.py', 'research_key_admin.py']:
             bundle.write(ROOT / name, name)
     return out.getvalue()
 
@@ -104,7 +104,7 @@ def main():
     resources = [f'arn:aws:s3:::{SOURCE_BUCKET}/_observations/v1/*']
     for instrument in INSTRUMENTS:
         resources.extend(f'arn:aws:s3:::{SOURCE_BUCKET}/{instrument}/{path}' for path in
-                         ['flags/*', 'corrections/*', f'silver/{instrument}_data.csv'])
+                         ['flags/*', 'corrections/*', f'silver/{instrument}_data.csv', 'silver/manifest.json', 'silver/date=*/*'])
     policy = {'Version': '2012-10-17', 'Statement': [
         {'Effect': 'Allow', 'Action': ['s3:GetObject'], 'Resource': resources},
         {'Effect': 'Allow', 'Action': ['s3:ListBucket'], 'Resource': f'arn:aws:s3:::{SOURCE_BUCKET}',

@@ -20,6 +20,8 @@ class MemoryS3:
         self.exceptions = type('Errors', (), {'NoSuchKey': type('NoSuchKey', (Exception,), {})})
 
     def put_object(self, Bucket, Key, Body, **kwargs):
+        if hasattr(Body, 'read'):
+            Body = Body.read()
         body = Body.encode() if isinstance(Body, str) else Body
         self.objects[Key] = {'Body': body, 'Key': Key, 'Size': len(body),
             'ETag': '"' + hashlib.md5(body).hexdigest() + '"',
@@ -106,13 +108,18 @@ class PipelineSnapshotsTests(unittest.TestCase):
     def test_new_changed_deleted_and_late_rows_match_original_full_consolidation(self):
         builder.build_instrument('NO2-CAPS')
         self.source('c', [0, 9])
-        self.assertEqual(1, builder.build_instrument('NO2-CAPS')['bronze_reads'])
+        added = builder.build_instrument('NO2-CAPS')
+        self.assertEqual(('incremental', 1), (added['mode'], added['bronze_reads']))
         self.assert_full_replay_equal()
         self.source('a', [2, 4])
-        self.assertEqual(1, builder.build_instrument('NO2-CAPS')['bronze_reads'])
+        # A changed batch replays history. c was merged incrementally, so no
+        # raw bundle holds it yet: it is read from Bronze together with a.
+        changed = builder.build_instrument('NO2-CAPS')
+        self.assertEqual(('full', 2), (changed['mode'], changed['bronze_reads']))
         self.assert_full_replay_equal()
         del self.s3.objects['NO2-CAPS/bronze/b.txt']
-        self.assertEqual(0, builder.build_instrument('NO2-CAPS')['bronze_reads'])
+        deleted = builder.build_instrument('NO2-CAPS')
+        self.assertEqual(('full', 0), (deleted['mode'], deleted['bronze_reads']))
         self.assert_full_replay_equal()
 
     def test_corrupt_or_missing_raw_bundle_rereads_real_bronze(self):
@@ -122,7 +129,13 @@ class PipelineSnapshotsTests(unittest.TestCase):
         saved['objects']['NO2-CAPS/bronze/a.txt']['text'] = 'fabricated'
         self.s3.put_object(Bucket=api.BUCKET, Key=key, Body=gzip.compress(json.dumps(saved).encode()))
         self.source('c', [6])
-        self.assertEqual(2, builder.build_instrument('NO2-CAPS')['bronze_reads'])
+        # A new batch merges incrementally and never consults the bundles.
+        self.assertEqual(1, builder.build_instrument('NO2-CAPS')['bronze_reads'])
+        self.assert_full_replay_equal()
+        # A replay (here forced by a code change) rejects the fabricated entry
+        # and also reads c, which no bundle holds yet.
+        with mock.patch.object(api, 'SILVER_VIEW_CODE_VERSION', 'replay-reader'):
+            self.assertEqual(2, builder.build_instrument('NO2-CAPS')['bronze_reads'])
         self.assert_full_replay_equal()
         del self.s3.objects[key]
         self.source('c', [7])
