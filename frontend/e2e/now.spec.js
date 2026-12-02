@@ -269,6 +269,7 @@ test('keyboard focus in the hero holds the current measurement', async ({ page }
   await page.clock.install({ time: NOW });
   await mockNow(page);
   await page.goto('/');
+  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
   await page.mouse.move(5, 890);
   await page.getByRole('button', { name: 'Refresh' }).focus();
   await page.keyboard.press('Tab');
@@ -296,6 +297,7 @@ test('reduced motion still rotates, without the fade', async ({ page }) => {
   await page.clock.install({ time: NOW });
   await mockNow(page);
   await page.goto('/');
+  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
   await page.mouse.move(5, 890);
   await page.clock.fastForward(5400);
   await expect(page.locator('.an-eyebrow')).toHaveText('Fine particles, 11 PM to 12 AM');
