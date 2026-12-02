@@ -1,6 +1,6 @@
 """Hourly, per-instrument upload and observation freshness alerts.
 
-Reading time comes from Silver rows, never the object's modification time.
+Reading time comes from the partitioned Silver manifest's row keys, never an object's modification time.
 Never-reporting instruments remain unarmed. Errors cannot clear an incident.
 S3 state suppresses repeated alerts until the instrument genuinely recovers.
 """
@@ -13,7 +13,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import boto3
 
-from lambda_api import column_index, datetime_for_record, split_fields
 
 
 BUCKET = os.environ.get("S3_BUCKET", "des-moines-data-pipeline-austinlab")
@@ -27,7 +26,9 @@ INSTRUMENT_IDS = [
 STATE_KEY = os.environ.get(
     "UPLOAD_MONITOR_STATE_KEY", "_monitor/upload_freshness_state.json"
 )
-READING_TIME_VERSION = 2
+READING_TIME_VERSION = 3
+SILVER_LAYOUT = "utc-date-row-key-1"
+MANIFEST_LIMIT = 8 * 1024 * 1024
 STALE_AFTER_HOURS = float(os.environ.get("STALE_AFTER_HOURS", "6"))
 if not math.isfinite(STALE_AFTER_HOURS) or STALE_AFTER_HOURS <= 0:
     raise ValueError("STALE_AFTER_HOURS must be a positive finite number")
@@ -74,8 +75,13 @@ def newest_bronze_object(s3, instrument_id):
 
 
 def latest_reading(s3, instrument_id, previous, now):
-    """Use the dashboard's timestamp parser and maximum valid observation time."""
-    response = s3.get_object(Bucket=BUCKET, Key=f"{instrument_id}/silver/{instrument_id}_data.csv")
+    """Newest observation time in the published partitioned Silver manifest.
+
+    Each manifest chunk records its first and last row key (UTC observation
+    time), the same values the research export uses for its latest reading.
+    The pre-cutover ``{id}_data.csv`` file is no longer written, so it is not read.
+    """
+    response = s3.get_object(Bucket=BUCKET, Key=f"{instrument_id}/silver/manifest.json")
     body = response["Body"]
     etag = response.get("ETag")
     try:
@@ -83,30 +89,25 @@ def latest_reading(s3, instrument_id, previous, now):
         if (etag and etag == previous.get("silver_etag") and cached and cached <= now + timedelta(minutes=5)
                 and previous.get("reading_time_version") == READING_TIME_VERSION):
             return cached, etag
-        lines = body.iter_lines() if hasattr(body, "iter_lines") else iter(body)
-        columns = None
+        raw = body.read(MANIFEST_LIMIT + 1)
+        if len(raw) > MANIFEST_LIMIT:
+            raise ValueError("Silver manifest exceeds the monitor's reader limit")
+        manifest = json.loads(raw)
+        if manifest.get("layout") != SILVER_LAYOUT or manifest.get("instrument_id") != instrument_id:
+            raise ValueError("Unsupported Silver manifest")
         latest = None
         future_rows = False
-        for raw in lines:
-            line = raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw
-            if not line.strip():
-                continue
-            fields = split_fields(line)
-            if columns is None:
-                columns = fields
-                index = column_index(columns)
-                continue
-            if len(fields) != len(columns):
-                continue
-            moment = datetime_for_record(instrument_id, columns, fields, index)
-            if moment is None:
-                continue
-            moment = moment.replace(tzinfo=timezone.utc)
-            if moment > now + timedelta(minutes=5):
-                future_rows = True
-                continue
-            if latest is None or moment > latest:
-                latest = moment
+        for partition in (manifest.get("partitions") or {}).values():
+            for chunk in partition.get("chunks") or []:
+                # Row keys are UTC ISO timestamps (the layout partitions by UTC date).
+                moment = parse_timestamp(chunk.get("last"))
+                if moment is None:
+                    continue
+                if moment > now + timedelta(minutes=5):
+                    future_rows = True
+                    continue
+                if latest is None or moment > latest:
+                    latest = moment
         if latest is None:
             raise ValueError("Silver contains no valid, non-future observation timestamp")
         # Recheck future-dated rows on later runs instead of caching them forever.
