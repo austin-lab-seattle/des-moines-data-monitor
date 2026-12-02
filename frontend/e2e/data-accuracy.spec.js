@@ -26,19 +26,20 @@ test('all five instruments display independently verified hourly means and expor
   }
   await page.goto('/observations');
   for (const [id, item] of Object.entries(contract.instruments)) {
-    await page.locator('.chart-controls select').nth(0).selectOption(id);
-    await expect(page.locator('.chart-controls select').nth(1)).toHaveValue(item.column);
-    await expect(page.getByRole('button', { name: 'Chart CSV', exact: true })).toBeEnabled();
+    await page.getByLabel('Instrument', { exact: true }).selectOption(id);
+    await expect(page.getByLabel('Measurement', { exact: true })).toHaveValue(item.column);
+    const button = page.getByRole('button', { name: 'Download chart data (CSV)' });
+    await expect(button).toBeEnabled();
     const downloadPromise = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Chart CSV', exact: true }).click();
+    await button.click();
     const csv = await readFile(await (await downloadPromise).path(), 'utf8');
-    expect(csv.trim().split('\n')[1]).toBe(`2026-10-07T07:00:00Z,${item.expectedMean}`);
+    expect(csv.split('\n').find(line => line.startsWith('2026-10-07T07:00:00.000Z,'))?.split(',')[2]).toBe(String(Number(item.expectedMean)));
   }
 });
 
 test('a mismatched backend response never plots values under the selected instrument', async ({ page }) => {
   await page.route('**/air-quality/**', route => route.fulfill({ json: contract.instruments['NO2-CAPS'].timeseries }));
   await page.goto('/observations');
-  await expect(page.getByRole('alert').filter({ hasText: 'does not match the selected instrument' })).toBeVisible();
-  await expect(page.locator('.chart-plot')).toHaveCount(0);
+  await expect(page.getByText('The response does not match the selected instrument and measurement.')).toBeVisible();
+  await expect(page.locator('.chart svg')).toHaveCount(0);
 });

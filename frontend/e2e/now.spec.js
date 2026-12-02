@@ -16,7 +16,7 @@ const ramp = (query, last = 105) => {
   return out;
 };
 
-async function mockNow(page, { series = q => ramp(q), latest = () => '2026-10-07T07:06:59+00:00', seriesStatus = () => 200 } = {}) {
+async function mockNow(page, { series = q => ramp(q), latest = () => '2026-10-07T07:06:59+00:00', seriesStatus = () => 200, freshness = () => 'ready' } = {}) {
   const errors = [];
   const requests = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -29,7 +29,7 @@ async function mockNow(page, { series = q => ramp(q), latest = () => '2026-10-07
       if (status !== 200) return route.fulfill({ status, json: { error: 'CI-only failure' } });
       return route.fulfill({
         json: { instrument_id: id, measurement: url.searchParams.get('measurement'), measurements: [columns[id]], bucket_minutes: 60, series: series(url.searchParams, id) },
-        headers: { 'X-Data-Freshness': 'ready' },
+        headers: { 'X-Data-Freshness': freshness(id), 'X-Data-Generated-At': '2026-10-07T06:52:00+00:00' },
       });
     }
     if (url.pathname.endsWith('/observations') && columns[id]) {
@@ -108,7 +108,7 @@ test('a stopped instrument and a failed request do not blank the page', async ({
   await expect(row('Black carbon')).toContainText('Latest reading Oct 4, 4:56 PM');
   await expect(row('Nitrogen dioxide')).toContainText('Could not load');
   await expect(row('Carbon dioxide').locator('.an-num')).toHaveText('105');
-  await expect(page.locator('.an-notice')).toHaveText('Could not refresh nitrogen dioxide.');
+  await expect(page.locator('.an-inst tbody tr').filter({ hasText: 'NO2-CAPS' })).toContainText('Could not load');
   await expect(page.locator('.an-inst tbody tr').filter({ hasText: 'BC-MA200' })).toContainText('No data since Oct 4');
   expect(errors).toEqual([]);
 });
@@ -142,7 +142,8 @@ test('refresh runs every five minutes, pauses while hidden and keeps values afte
   expect(reads).toBe(1);
   fail = true;
   await page.clock.fastForward(240001);
-  await expect(page.locator('.an-notice')).toHaveText('Could not refresh nitrogen dioxide. Showing the previous values.');
+  const no2Status = page.locator('.an-inst tbody tr').filter({ hasText: 'NO2-CAPS' });
+  await expect(no2Status).toContainText('Refresh failed');
   const row = page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name: 'Nitrogen dioxide', exact: true }) });
   await expect(row.locator('.an-num')).toHaveText('105.0');
   const afterFailure = reads;
@@ -157,7 +158,7 @@ test('refresh runs every five minutes, pauses while hidden and keeps values afte
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await expect(page.locator('.an-notice')).toHaveCount(0);
+  await expect(no2Status).toContainText('Reporting');
 });
 
 test('one transient error recovers on retry without a notice', async ({ page }) => {
@@ -167,7 +168,7 @@ test('one transient error recovers on retry without a notice', async ({ page }) 
   await page.goto('/');
   const row = page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name: 'Nitrogen dioxide', exact: true }) });
   await expect(row.locator('.an-num')).toHaveText('105.0');
-  await expect(page.locator('.an-notice')).toHaveCount(0);
+  await expect(page.locator('.an-inst tbody tr').filter({ hasText: 'NO2-CAPS' })).toContainText('Reporting');
   expect(failures).toBe(2);
 });
 
@@ -243,4 +244,54 @@ test('Observations and Developers share the masthead and fit a phone screen', as
     await expect(page.getByRole('button', { name: /dark theme/i })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
+});
+
+test('the hero moves to the next measurement every five seconds, and pauses', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.goto('/');
+  const eyebrow = page.locator('.an-eyebrow');
+  await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
+  await page.mouse.move(5, 890);
+  await page.clock.fastForward(5400);
+  await expect(eyebrow).toHaveText('Fine particles, 11 PM to 12 AM');
+  await expect(page.locator('.an-slide')).toHaveAttribute('aria-label', 'Fine particles, 2 of 5');
+  await page.getByRole('button', { name: 'Pause' }).click();
+  await page.clock.fastForward(12000);
+  await expect(eyebrow).toHaveText('Fine particles, 11 PM to 12 AM');
+  await page.getByRole('button', { name: 'Carbon dioxide' }).click();
+  await expect(eyebrow).toHaveText('Carbon dioxide, 11 PM to 12 AM');
+  await expect(page.getByRole('button', { name: 'Play' })).toBeVisible();
+});
+
+test('reduced motion starts the hero paused', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Play' })).toBeVisible();
+  await page.clock.fastForward(12000);
+  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+});
+
+test('Refresh reloads every measurement', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  const { requests } = await mockNow(page);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  const before = requests.filter(u => u.pathname.endsWith('/timeseries')).length;
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect.poll(() => requests.filter(u => u.pathname.endsWith('/timeseries')).length).toBe(before + 5);
+  await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+});
+
+test('a routine rebuild shows nothing, and only a failed update is noted in the table', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page, { freshness: id => (id === 'NO2-CAPS' ? 'refreshing' : id === 'CO2-LICOR' ? 'failed' : 'ready') });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  await expect(page.locator('.an-hero')).not.toContainText(/last published|being prepared|could not refresh/i);
+  const status = id => page.locator('.an-inst tbody tr').filter({ hasText: id });
+  await expect(status('NO2-CAPS')).toContainText('Reporting');
+  await expect(status('CO2-LICOR')).toContainText('Update delayed');
 });
