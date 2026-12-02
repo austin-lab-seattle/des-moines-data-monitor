@@ -104,6 +104,7 @@ EXPLORER_PAGE_SIZE = 100
 EXPLORER_CACHE_MAX_BYTES = 2 * 1024 * 1024
 SILVER_VIEW_CODE_VERSION = hashlib.sha256(Path(__file__).read_bytes()
     + Path(observation_index.__file__).read_bytes()
+    + Path(__file__).with_name("partitioned_silver.py").read_bytes()
     + os.environ.get("DATA_TIMEZONE", "America/Los_Angeles").encode()).hexdigest()
 
 LOCAL_TIMEZONE = ZoneInfo(os.environ.get("DATA_TIMEZONE", "America/Los_Angeles"))
@@ -1229,6 +1230,9 @@ def get_silver_rows(instrument_id):
 
 
 def get_silver_text(instrument_id, expected_etag=None):
+    import partitioned_silver
+    if partitioned_silver.enabled():
+        raise RuntimeError("Consolidated Silver is rollback-only; use canonical partitions")
     key = f"{instrument_id}/silver/{instrument_id}_data.csv"
     condition = {"IfMatch": expected_etag} if expected_etag else {}
     return s3_client.get_object(Bucket=BUCKET, Key=key, **condition)["Body"].read().decode("utf-8", errors="replace")
@@ -1291,16 +1295,38 @@ def review_status(row_flags, row_corrections):
     return "corrected" if row_corrections else "flagged" if row_flags else "normal"
 
 
+def iter_silver_lines(source):
+    """Read text or a rewindable builder CSV file without loading that file."""
+    if isinstance(source, str):
+        lines = source.splitlines()
+    else:
+        source.seek(0)
+        lines = ((raw.decode("utf-8") if isinstance(raw, bytes) else raw).rstrip("\r\n") for raw in source)
+    for line in lines:
+        if line.strip():
+            yield line
+
+
 def parse_silver_records(instrument_id, start_raw=None, end_raw=None, limit=100, cursor=0, order="asc",
                          silver_text=None, review_items=None):
+    import partitioned_silver
+    if partitioned_silver.enabled() and silver_text is None:
+        result = partitioned_silver.observations(sys.modules[__name__], {"queryStringParameters": {
+            "instrument": instrument_id, "start": start_raw, "end": end_raw,
+            "limit": limit, "cursor": cursor, "order": order}})
+        if result['statusCode'] != 200:
+            raise ValueError(json.loads(result['body'])['error'])
+        value = json.loads(result['body'])
+        return value['columns'], value['rows'], value['next_cursor'], value['review_object_count']
     if order not in {"asc", "desc"}:
         raise ValueError("order must be asc or desc")
     text = get_silver_text(instrument_id) if silver_text is None else silver_text
-    lines = [line for line in text.splitlines() if line.strip()]
-    if not lines:
+    lines = iter_silver_lines(text)
+    header = next(lines, None)
+    if header is None:
         return [], [], None, 0
 
-    columns = split_fields(lines[0])
+    columns = split_fields(header)
     start_time = datetime_for_compare(start_raw)
     end_time = datetime_for_compare(end_raw)
     validate_time_range(start_raw, end_raw, start_time, end_time)
@@ -1314,7 +1340,7 @@ def parse_silver_records(instrument_id, start_raw=None, end_raw=None, limit=100,
     valid_count = 0
     def candidates():
         nonlocal valid_count
-        for source_index, raw_line in enumerate(lines[1:]):
+        for source_index, raw_line in enumerate(lines):
             fields = split_fields(raw_line)
             if len(fields) != len(columns):
                 continue
@@ -1363,11 +1389,21 @@ def publish_observation_index(instrument, silver_text, etag):
 
 
 def get_observation_page(event):
+    import partitioned_silver
+    if partitioned_silver.enabled():
+        return partitioned_silver.observations(sys.modules[__name__], event)
     return observation_index.read(sys.modules[__name__], event)
 
 
 def count_silver_records(instrument_id, start_raw=None, end_raw=None):
     """Count data rows in a time window without the heavier flag/correction join."""
+    import partitioned_silver
+    if partitioned_silver.enabled():
+        result = partitioned_silver.observations(sys.modules[__name__], {'queryStringParameters': {
+            'instrument': instrument_id, 'start': start_raw, 'end': end_raw, 'count_only': 'true'}})
+        if result['statusCode'] != 200:
+            raise ValueError(json.loads(result['body'])['error'])
+        return json.loads(result['body'])['count']
     text = get_silver_text(instrument_id)
     lines = [line for line in text.splitlines() if line.strip()]
     if len(lines) < 2:
@@ -1492,6 +1528,16 @@ def get_latest_review_records(event):
             or params.get("order", "desc") != "desc"):
         return response(400, {"error": "Record review only supports the latest 50 rows"}, headers)
 
+    import partitioned_silver
+    if partitioned_silver.enabled():
+        selected = partitioned_silver.observations(sys.modules[__name__], {'queryStringParameters': {
+            'instrument': instrument, 'limit': REVIEW_LATEST_LIMIT, 'order': 'desc'}})
+        if selected['statusCode'] != 200:
+            return selected
+        rows = json.loads(selected['body'])['rows']
+        return _view_response(response(200, {'instrument_id': instrument, 'rows': [
+            {**review_row_summary(instrument, row), 'status': row['status'],
+             'excluded_from_export': bool(row['flags'])} for row in rows]}, headers), 'partitioned')
     silver_key = f"{instrument}/silver/{instrument}_data.csv"
     try:
         for attempt in range(2):
@@ -1865,13 +1911,102 @@ SERIES_DEFAULT_MEASUREMENT = {
 
 # Bound Gold to the primary measurements and the SMPS size metrics already
 # exposed by the dashboard. Other research measurements remain queryable.
-GOLD_MEASUREMENTS = {
-    "BC-MA200": ("IR BCc",),
-    "CO2-LICOR": ("CO2_(umol_mol-1)",),
-    "NEPH-PM25": ("PM2.5 (µg/m³)", "BScat (10^-4 m^-1)"),
-    "NO2-CAPS": ("Concentration",),
-    "SMPS": ("Total Concentration (#/cm³)", "Median (nm)", "Mean (nm)", "Geo. Mean (nm)", "Mode (nm)"),
-}
+GOLD_MEASUREMENTS = {'BC-MA200': ('Datum ID',
+              'Session ID',
+              'Data format version',
+              'Firmware version',
+              'App version',
+              'Timezone offset (mins)',
+              'GPS lat (ddmm.mmmmm)',
+              'GPS long (dddmm.mmmmm)',
+              'GPS speed (km/h)',
+              'GPS sat count',
+              'Timebase (s)',
+              'Battery remaining (%)',
+              'Accel X',
+              'Accel Y',
+              'Accel Z',
+              'Tape position',
+              'Sample RH (%)',
+              'Sample dewpoint (C)',
+              'UV Sen1',
+              'UV Sen2',
+              'UV Ref',
+              'UV ATN1',
+              'UV ATN2',
+              'UV K',
+              'Blue Sen1',
+              'Blue Sen2',
+              'Blue Ref',
+              'Blue ATN1',
+              'Blue ATN2',
+              'Blue K',
+              'Green Sen1',
+              'Green Sen2',
+              'Green Ref',
+              'Green ATN1',
+              'Green ATN2',
+              'Green K',
+              'Red Sen1',
+              'Red Sen2',
+              'Red Ref',
+              'Red ATN1',
+              'Red ATN2',
+              'Red K',
+              'IR Sen1',
+              'IR Sen2',
+              'IR Ref',
+              'IR ATN1',
+              'IR ATN2',
+              'IR K',
+              'UV BC1',
+              'UV BC2',
+              'UV BCc',
+              'Blue BC1',
+              'Blue BC2',
+              'Blue BCc',
+              'Green BC1',
+              'Green BC2',
+              'Green BCc',
+              'Red BC1',
+              'Red BC2',
+              'Red BCc',
+              'IR BC1',
+              'IR BC2',
+              'IR BCc',
+              'UV BC1 smoothed  (ng/m^3)',
+              'UV BCc smoothed  (ng/m^3)',
+              'Blue BC1 smoothed  (ng/m^3)',
+              'Blue BCc smoothed  (ng/m^3)',
+              'IR BC1 smoothed  (ng/m^3)',
+              'IR BCc smoothed  (ng/m^3)',
+              'Cref',
+              'AAE biomass',
+              'AAE fossil fuel',
+              'Biomass BCc  (ng/m^3)',
+              'Fossil fuel BCc  (ng/m^3)',
+              'AAE',
+              'BB (%)',
+              'Delta-C  (ng/m^3)',
+              'Pump drive',
+              'WiFi RSSI'),
+ 'CO2-LICOR': ('CO2_(umol_mol-1)',
+               'H2O_(mmol_mol-1)',
+               'H2O_(C)',
+               'CO2_Absorption',
+               'H2O_Absorption',
+               'Raw_CO2',
+               'Raw_CO2_Reference',
+               'Raw_H2O',
+               'Raw_H2O_Reference'),
+ 'NEPH-PM25': ('BScat (10^-4 m^-1)', 'PM2.5 (µg/m³)'),
+ 'NO2-CAPS': ('Concentration', 'Loss', 'Signal', 'Span', 'LastBaseline'),
+ 'SMPS': ('Median (nm)',
+          'Mean (nm)',
+          'Geo. Mean (nm)',
+          'Mode (nm)',
+          'Geo. Std. Dev',
+          'Total Concentration (#/cm³)')}
 GOLD_MAX_BODY_BYTES = 8 * 1024 * 1024
 
 
@@ -1925,7 +2060,7 @@ def pick_default_measurement(instrument_id, options):
     return options[0] if options else None
 
 
-def get_series(event, silver_text=None, materialized=None, quarter_hour=None):
+def get_series(event, silver_text=None, materialized=None, quarter_hour=None, numeric_override=None):
     """Bucketed mean of one measurement over time, computed on demand from silver."""
     params = query_params(event)
     instrument_id = params.get("instrument") or params.get("instrument_id")
@@ -1940,14 +2075,26 @@ def get_series(event, silver_text=None, materialized=None, quarter_hour=None):
         print(f"Series error: {exc}")
         return response(500, {"error": "Could not read silver data"})
 
-    lines = [line for line in text.splitlines() if line.strip()]
-    if len(lines) < 2:
+    if isinstance(text, str):
+        lines = [line for line in text.splitlines() if line.strip()]
+        header = lines[0] if len(lines) >= 2 else None
+        data_lines = lines[1:]
+    else:
+        lines = iter_silver_lines(text)
+        header = next(lines, None)
+        if next(lines, None) is None:
+            header = None
+        data_lines = iter_silver_lines(text)
+        next(data_lines, None)
+    if header is None:
         return response(200, {"instrument_id": instrument_id, "measurement": None, "measurements": [], "series": []})
 
-    columns = split_fields(lines[0])
-    data_lines = lines[1:]
+    columns = split_fields(header)
     timestamp_index = column_index(columns)
-    numeric = numeric_columns(columns, data_lines)
+    numeric = numeric_columns(columns, data_lines) if numeric_override is None else numeric_override
+    if not isinstance(text, str):
+        data_lines = iter_silver_lines(text)
+        next(data_lines, None)
     # The picker shows only meaningful measurements, but any numeric column can
     # still be requested directly by name via ?measurement=.
     options = [column for column in numeric if is_measurement_column(column)]
@@ -1974,7 +2121,7 @@ def get_series(event, silver_text=None, materialized=None, quarter_hour=None):
 
     measurements = [measurement]
     if materialized is not None:
-        measurements.extend(name for name in GOLD_MEASUREMENTS[instrument_id] if name in numeric and name != measurement)
+        measurements.extend(name for name in GOLD_MEASUREMENTS[instrument_id] if name in columns and name != measurement)
     indices = {name: columns.index(name) for name in measurements}
     buckets = {name: {} for name in measurements}
     bounds = {name: {} for name in measurements}
@@ -1984,7 +2131,9 @@ def get_series(event, silver_text=None, materialized=None, quarter_hour=None):
     skipped_invalid = dict.fromkeys(measurements, 0)
     skipped_timestamp = dict.fromkeys(measurements, 0)
     expected_fields = len(columns)
+    source_rows = 0
     for raw_line in data_lines:
+        source_rows += 1
         fields = split_fields(raw_line)
         if len(fields) != expected_fields:
             skipped_schema_mismatch += 1
@@ -2036,7 +2185,7 @@ def get_series(event, silver_text=None, materialized=None, quarter_hour=None):
             "bucket_minutes": width,
             "aggregation": "sample_mean",
             "series": series,
-            "source_rows": len(data_lines),
+            "source_rows": source_rows,
             "plotted_rows": sum(point["n"] for point in series),
             "skipped_schema_mismatch": skipped_schema_mismatch,
             "skipped_invalid_measurement": skipped_invalid[name],
@@ -2117,6 +2266,9 @@ def get_series_gold(instrument, etag, params):
 
 
 def get_cached_silver_view(event, kind):
+    import partitioned_silver
+    if partitioned_silver.enabled():
+        return (partitioned_silver.series if kind == "series" else partitioned_silver.observations)(sys.modules[__name__], event)
     """Reuse small results only while their source and review versions match.
 
     Authorization/rate limiting stays in the route handler before this call.
@@ -2277,6 +2429,9 @@ def publish_series_gold(key, instrument, etag, default_measurement, metrics):
 
 
 def get_observations_export(event):
+    import partitioned_silver
+    if partitioned_silver.enabled():
+        return partitioned_silver.export_csv(sys.modules[__name__], event)
     """Build a bounded, filtered Silver CSV and return a short-lived S3 URL."""
     params = query_params(event)
     instrument_id = params.get("instrument") or params.get("instrument_id")
@@ -2545,13 +2700,21 @@ def compute_inventory():
     for instrument in INSTRUMENT_IDS:
         snapshot = None
         try:
-            saved = json.loads(s3_client.get_object(Bucket=BUCKET,
-                Key=f"_pipeline_state/v1/{instrument}.json")["Body"].read())
+            import partitioned_silver
+            if partitioned_silver.enabled():
+                saved, canonical_etag = partitioned_silver.load(sys.modules[__name__], instrument)
+            else:
+                saved = json.loads(s3_client.get_object(Bucket=BUCKET,
+                    Key=f"_pipeline_state/v1/{instrument}.json")["Body"].read())
             data = saved.get("inventory", {})
             if (saved.get("schema_version") == 1 and data.get("id") == instrument
                     and all(isinstance(data.get(k), int) and not isinstance(data[k], bool) and data[k] >= 0
                             for k in ("bronzeSize", "bronzeRows", "silverRows"))):
                 snapshot = {**data, "snapshotGeneratedAt": saved["generated_at"]}
+                if partitioned_silver.enabled():
+                    refresh = partitioned_silver.refresh_status(sys.modules[__name__], instrument, saved, canonical_etag)
+                    snapshot.update(refreshStatus=refresh['status'], lastRefreshAttempt=refresh.get('started_at'),
+                                    lastRefreshError=refresh.get('error'), goldGeneratedAt=saved['generated_at'])
         except Exception:
             pass
         if snapshot is None:
@@ -2896,6 +3059,8 @@ def _dispatch_request(event, context):
         if auth_response:
             return auth_response
         bounded, denied = public_data_policy.restrict(sys.modules[__name__], event)
+        if not denied:
+            log_request_diagnostic(bounded, 'dashboard_query_resolved')
         return denied or get_cached_silver_view(bounded, "series")
 
     if route_matches(path, KEYED_API_ROUTES["observations_export"]) and method == "GET":
@@ -2932,6 +3097,8 @@ def _dispatch_request(event, context):
         if auth_response:
             return auth_response
         bounded, denied = public_data_policy.restrict(sys.modules[__name__], event)
+        if not denied:
+            log_request_diagnostic(bounded, 'dashboard_query_resolved')
         return denied or get_cached_silver_view(bounded, "series")
 
     if route_matches(path, API_ROUTES["observations_export"]) and method == "GET":
@@ -2988,10 +3155,48 @@ def _dispatch_request(event, context):
     return response(200, payload)
 
 
+def log_request_diagnostic(event, stage, *, measurement=None, execution_path=None):
+    """Allowlisted query diagnostics only; never headers, raw queries or identities."""
+    params = query_params(event)
+    instrument = params.get('instrument') or params.get('instrument_id')
+    if not isinstance(instrument, str) or instrument not in GOLD_MEASUREMENTS:
+        instrument = None
+    selected = measurement if measurement is not None else params.get('measurement')
+    selected = selected if selected in GOLD_MEASUREMENTS.get(instrument, ()) else None
+    def safe_date(value):
+        if value is None or value == '':
+            return None
+        if not isinstance(value, str) or len(value) > 64:
+            return 'invalid'
+        try:
+            parsed = datetime_for_compare(value)
+            return parsed.replace(tzinfo=timezone.utc).isoformat() if parsed else 'invalid'
+        except (ValueError, TypeError, OverflowError):
+            return 'invalid'
+    try:
+        width = int(params.get('bucket_minutes', 60))
+    except (ValueError, TypeError):
+        width = None
+    path = event.get('rawPath') or event.get('path') or API_ROUTES['summary']
+    known = set(API_ROUTES.values()) | set(KEYED_API_ROUTES.values()) | set(INTERNAL_API_ROUTES.values()) | set(LEGACY_API_ROUTES.values())
+    fields = {'request_id': event.get('_request_id'), 'route': path if path in known else 'other', 'instrument': instrument,
+              'measurement': selected, 'start': safe_date(params.get('start')),
+              'end': safe_date(params.get('end')),
+              'bucket_minutes': width if width in (1, 5, 15, 60) else None}
+    if execution_path is not None:
+        fields['execution_path'] = execution_path
+    diagnostic = event.setdefault('_request_diagnostic', {})
+    diagnostic.update(fields)
+    request_logger.info(json.dumps({'event': stage, **fields}))
+
+
 def lambda_handler(event, context):
-    """One structured timing event, without query strings, keys or identities."""
+    """Start and completion diagnostics without credentials or raw input."""
     started = time.perf_counter()
     result = None
+    event['_request_id'] = getattr(context, 'aws_request_id', None) or str(uuid.uuid4())
+    event['_request_diagnostic'] = {}
+    log_request_diagnostic(event, 'dashboard_request_start')
     try:
         result = _dispatch_request(event, context)
         usage = event.pop('_api_usage', None)
@@ -3015,7 +3220,7 @@ def lambda_handler(event, context):
     finally:
         path = event.get("rawPath") or event.get("path") or API_ROUTES["summary"]
         known = set(API_ROUTES.values()) | set(KEYED_API_ROUTES.values()) | set(INTERNAL_API_ROUTES.values()) | set(LEGACY_API_ROUTES.values())
-        request_logger.info(json.dumps({"event": "dashboard_request", "route": path if path in known else "other",
+        request_logger.info(json.dumps({"event": "dashboard_request", **event['_request_diagnostic'], "route": path if path in known else "other",
             "status": result.get("statusCode", 500) if result else 500,
             "view": query_params(event).get("view") if query_params(event).get("view") in {"latest-upload", "weather"} else None,
             "cache": result.get("headers", {}).get("X-Data-Cache") if result else None,

@@ -37,6 +37,10 @@ def prepare(lam, function, source_path, expected_ref, include_api=False):
             raise RuntimeError(f'{function} source differs from the reviewed baseline. Inspect before deploying.')
         replacements = {name: current}
         replacements['observation_index.py'] = (ROOT / 'observation_index.py').read_bytes()
+        replacements['partitioned_silver.py'] = (ROOT / 'partitioned_silver.py').read_bytes()
+        if ('partitioned_silver.py' in old.namelist()
+                and old.read('partitioned_silver.py') != replacements['partitioned_silver.py']):
+            raise RuntimeError('Partitioned Silver helper differs from the reviewed candidate; inspect before deploying.')
         replacements['public_data_policy.py'] = (ROOT / 'public_data_policy.py').read_bytes()
         # Both Lambda packages import the same small usage helper through the
         # API reader. No new table, role or environment setting is required.

@@ -147,11 +147,15 @@ def create_export(event, user):
     except RateExceeded:
         return reply(429, {'error': 'You can prepare up to 10 research exports per hour.'})
     instrument = spec['instrument']
-    etag = api.s3_client.head_object(Bucket=api.BUCKET, Key=f'{instrument}/silver/{instrument}_data.csv')['ETag']
-    manifest = index.read_json(api, index.manifest_key(instrument, api.SILVER_VIEW_CODE_VERSION), index.MAX_MANIFEST_BYTES)
-    if (manifest.get('silver_etag') != etag or manifest.get('version') != api.SILVER_VIEW_CODE_VERSION
-            or manifest.get('instrument_id') != instrument):
-        return reply(409, {'error': 'New readings are being prepared. Please retry shortly.'})
+    import partitioned_silver
+    if partitioned_silver.enabled():
+        manifest, etag = partitioned_silver.research_manifest(api, instrument)
+    else:
+        etag = api.s3_client.head_object(Bucket=api.BUCKET, Key=f'{instrument}/silver/{instrument}_data.csv')['ETag']
+        manifest = index.read_json(api, index.manifest_key(instrument, api.SILVER_VIEW_CODE_VERSION), index.MAX_MANIFEST_BYTES)
+        if (manifest.get('silver_etag') != etag or manifest.get('version') != api.SILVER_VIEW_CODE_VERSION
+                or manifest.get('instrument_id') != instrument):
+            return reply(409, {'error': 'New readings are being prepared. Please retry shortly.'})
     reviews, revision = review_snapshot(instrument)
     spec.update(source_etag=etag, reader_version=api.SILVER_VIEW_CODE_VERSION,
                 export_version=EXPORT_VERSION, review_revision=revision)
@@ -288,6 +292,26 @@ def clean_annotations(items):
     return [{key: value for key, value in item.items() if not key.startswith('_')} for item in items]
 
 
+def export_records(manifest, start, end):
+    import partitioned_silver
+    if manifest.get('layout') == partitioned_silver.LAYOUT:
+        for stamp, _row_key, raw, _owners in partitioned_silver.records(api, manifest, start, end):
+            yield stamp, None, raw
+        return
+    instrument = manifest['instrument_id']
+    for chunk in manifest['chunks']:
+        low, high = (api.datetime_for_compare(chunk[name]) for name in ('first', 'last'))
+        if start is not None and high < start or end is not None and low > end:
+            continue
+        expected = f"_observations/v1/{instrument}/chunks/{chunk['digest']}.json.gz"
+        if chunk['key'] != expected:
+            raise ValueError('Unexpected source chunk')
+        records = index.read_json(api, expected, index.MAX_BODY_BYTES, chunk['digest'])
+        if len(records) != chunk['count']:
+            raise ValueError('Unexpected source chunk length')
+        yield from records
+
+
 def worker_handler(event, context):
     dataset_id = event.get('dataset_id', '')
     if not re.fullmatch(r'dataset#[a-f0-9]{64}', dataset_id):
@@ -322,39 +346,29 @@ def worker_handler(event, context):
                 with io.TextIOWrapper(zipped, encoding='utf-8', newline='') as text:
                     writer = csv.writer(text, lineterminator='\n')
                     writer.writerow(columns + ANNOTATIONS)
-                    for chunk in manifest['chunks']:
-                        low, high = (api.datetime_for_compare(chunk[name]) for name in ('first', 'last'))
-                        if start is not None and high < start or end is not None and low > end:
+                    for stamp, source_index, raw in export_records(manifest, start, end):
+                        moment = api.datetime_for_compare(stamp)
+                        if moment is None:
+                            raise ValueError('Invalid indexed timestamp')
+                        if not api.row_matches_time_range(moment, start, end):
                             continue
-                        expected = f"_observations/v1/{instrument}/chunks/{chunk['digest']}.json.gz"
-                        if chunk['key'] != expected:
-                            raise ValueError('Unexpected source chunk')
-                        records = index.read_json(api, expected, index.MAX_BODY_BYTES, chunk['digest'])
-                        if len(records) != chunk['count']:
-                            raise ValueError('Unexpected source chunk length')
-                        for stamp, source_index, raw in records:
-                            moment = api.datetime_for_compare(stamp)
-                            if moment is None:
-                                raise ValueError('Invalid indexed timestamp')
-                            if not api.row_matches_time_range(moment, start, end):
-                                continue
-                            fields = api.split_fields(raw)
-                            if len(fields) != len(columns):
-                                raise ValueError('Invalid indexed source row')
-                            original_time = api.record_timestamp(instrument, columns, fields, timestamp_index)
-                            row = api.annotated_silver_record(instrument, columns, fields, source_index, raw,
-                                                               original_time, moment, flags, corrections)
-                            flagged = bool(row['flags'])
-                            if flagged and not spec['include_flagged']:
-                                excluded += 1
-                                continue
-                            writer.writerow(fields + [row['row_key'], row['timestamp_iso'], row['status'],
-                                json.dumps(clean_annotations(row['flags']), ensure_ascii=False, separators=(',', ':')),
-                                json.dumps(clean_annotations(row['corrections']), ensure_ascii=False, separators=(',', ':'))])
-                            rows += 1
-                            included_flagged += int(flagged)
-                            first = first or row['timestamp_iso']
-                            last = row['timestamp_iso']
+                        fields = api.split_fields(raw)
+                        if len(fields) != len(columns):
+                            raise ValueError('Invalid indexed source row')
+                        original_time = api.record_timestamp(instrument, columns, fields, timestamp_index)
+                        row = api.annotated_silver_record(instrument, columns, fields, source_index, raw,
+                                                           original_time, moment, flags, corrections)
+                        flagged = bool(row['flags'])
+                        if flagged and not spec['include_flagged']:
+                            excluded += 1
+                            continue
+                        writer.writerow(fields + [row['row_key'], row['timestamp_iso'], row['status'],
+                            json.dumps(clean_annotations(row['flags']), ensure_ascii=False, separators=(',', ':')),
+                            json.dumps(clean_annotations(row['corrections']), ensure_ascii=False, separators=(',', ':'))])
+                        rows += 1
+                        included_flagged += int(flagged)
+                        first = first or row['timestamp_iso']
+                        last = row['timestamp_iso']
             size = output.tell()
             output.seek(0)
             checksum = hashlib.sha256()

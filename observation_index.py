@@ -3,6 +3,8 @@ import gzip
 import hashlib
 import io
 import json
+import sqlite3
+import tempfile
 
 CHUNK_BYTES = 512 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -29,25 +31,102 @@ def read_json(api, key, limit, digest=None):
     return json.loads(raw)
 
 
-def publish(api, instrument, text, etag, *, defer_manifest=False):
+def ordered_records(api, instrument, columns, lines):
+    """External chronological sort; keep CSV rows on disk rather than in RAM."""
+    timestamp_index = api.column_index(columns)
+    with tempfile.TemporaryDirectory(prefix="observation-index-") as directory:
+        connection = sqlite3.connect(f"{directory}/rows.sqlite")
+        try:
+            connection.execute("PRAGMA temp_store=FILE")
+            connection.execute("PRAGMA cache_size=-8192")
+            connection.execute("CREATE TABLE rows(stamp TEXT, source_index INTEGER, raw TEXT)")
+            def records():
+                for source_index, raw in enumerate(lines):
+                    fields = api.split_fields(raw)
+                    if len(fields) != len(columns):
+                        continue
+                    moment = api.datetime_for_record(instrument, columns, fields, timestamp_index)
+                    if moment is not None:
+                        yield moment.replace(tzinfo=api.timezone.utc).isoformat(), source_index, raw
+            connection.executemany("INSERT INTO rows VALUES(?,?,?)", records())
+            # Sort the small keys, not a second copy of every raw CSV row.
+            connection.execute("CREATE INDEX chronological ON rows(stamp,source_index)")
+            yield from connection.execute("SELECT stamp,source_index,raw FROM rows ORDER BY stamp,source_index")
+        finally:
+            connection.close()
+
+
+def append_tail(api, instrument, columns, existing, previous_etag, previous_rows, appended_rows):
+    """Verify a writer-proven CSV append; otherwise leave publication to rebuild."""
+    if not previous_etag or not isinstance(previous_rows, int) or previous_rows < 0 or not appended_rows:
+        return None
+    try:
+        previous = read_json(api, manifest_key(instrument, api.SILVER_VIEW_CODE_VERSION), MAX_MANIFEST_BYTES)
+        if (previous['version'] != api.SILVER_VIEW_CODE_VERSION or previous['instrument_id'] != instrument
+                or previous['silver_etag'] != previous_etag or previous['columns'] != columns):
+            return None
+        chunks = previous['chunks']
+        if not isinstance(chunks, list):
+            return None
+        count, last = 0, ''
+        for chunk in chunks:
+            digest = chunk['digest']
+            key = f"_observations/v1/{instrument}/chunks/{digest}.json.gz"
+            blob = existing.get(key, {})
+            checksum = blob.get('ETag', '').strip('"')
+            if (len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest)
+                    or chunk['key'] != key or not isinstance(chunk['count'], int) or not 0 < chunk['count'] <= 1024
+                    or not isinstance(chunk['first'], str) or not isinstance(chunk['last'], str)
+                    or not last <= chunk['first'] <= chunk['last']
+                    or not 0 < blob.get('Size', 0) <= MAX_BODY_BYTES
+                    or len(checksum) != 32 or any(c not in '0123456789abcdef' for c in checksum)):
+                return None
+            count += chunk['count']; last = chunk['last']
+        if count > previous_rows:
+            return None
+        tail = read_json(api, chunks[-1]['key'], MAX_BODY_BYTES, chunks[-1]['digest']) if chunks else []
+        if chunks and (len(tail) != chunks[-1]['count'] or tail[0][0] != chunks[-1]['first']
+                       or tail[-1][0] != chunks[-1]['last']):
+            return None
+        for i, record in enumerate(tail):
+            if (len(record) != 3 or not isinstance(record[0], str) or not isinstance(record[2], str)
+                    or not 0 <= record[1] < previous_rows
+                    or (i and (record[0], record[1]) < (tail[i-1][0], tail[i-1][1]))):
+                return None
+        incoming = []
+        timestamp_index = api.column_index(columns)
+        for expected, (source_index, raw) in enumerate(appended_rows, previous_rows):
+            if source_index != expected:
+                return None
+            fields = api.split_fields(raw)
+            if len(fields) != len(columns):
+                return None
+            moment = api.datetime_for_record(instrument, columns, fields, timestamp_index)
+            if moment is None:
+                return None
+            incoming.append((moment.replace(tzinfo=api.timezone.utc).isoformat(), source_index, raw))
+        incoming.sort(key=lambda row: (row[0], row[1]))
+        if tail and (incoming[0][0], incoming[0][1]) < (tail[-1][0], tail[-1][1]):
+            return None
+        return list(chunks[:-1]), tail + incoming
+    except Exception:
+        # An absent, stale or unverifiable source index never authorizes reuse.
+        # No writes occur here; the existing complete rebuild can repair it.
+        return None
+
+
+def publish(api, instrument, text, etag, *, defer_manifest=False,
+            previous_etag=None, previous_rows=None, appended_rows=None):
     # One paginated metadata listing replaces hundreds of redundant PUTs.
     # Only reuse complete, single-upload blobs with the expected S3 checksum.
     existing = {item['Key']: item for item in api.iter_s3_objects(
         f"_observations/v1/{instrument}/chunks/")}
-    lines = (line for line in text.splitlines() if line.strip())
+    lines = api.iter_silver_lines(text)
     header = next(lines, "")
     columns = api.split_fields(header) if header else []
-    timestamp_index = api.column_index(columns)
-    ordered = []
-    for source_index, raw in enumerate(lines):
-        fields = api.split_fields(raw)
-        if len(fields) != len(columns):
-            continue
-        moment = api.datetime_for_record(instrument, columns, fields, timestamp_index)
-        if moment is not None:
-            ordered.append((moment.replace(tzinfo=api.timezone.utc).isoformat(), source_index, raw))
-    ordered.sort(key=lambda row: (row[0], row[1]))
-    chunks, current, size = [], [], 0
+    appended = append_tail(api, instrument, columns, existing, previous_etag, previous_rows, appended_rows)
+    chunks, records = appended if appended is not None else ([], ordered_records(api, instrument, columns, lines))
+    current, size = [], 0
 
     def flush():
         raw = json.dumps(current, ensure_ascii=False).encode()
@@ -67,7 +146,7 @@ def publish(api, instrument, text, etag, *, defer_manifest=False):
         chunks.append({"key": key, "digest": digest, "count": len(current),
                        "first": current[0][0], "last": current[-1][0]})
 
-    for row in ordered:
+    for row in records:
         row_size = len(json.dumps(row, ensure_ascii=False).encode()) + 2
         if current and (size + row_size > CHUNK_BYTES or len(current) >= 1024):
             flush()

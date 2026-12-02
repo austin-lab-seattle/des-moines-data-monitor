@@ -1318,6 +1318,7 @@ function TimeSeriesChart({ refreshKey, onBusy }) {
   const [exportMessage, setExportMessage] = useState('');
   const [exportPrepared, setExportPrepared] = useState(false);
   const [seriesError, setSeriesError] = useState('');
+  const [refreshWarning, setRefreshWarning] = useState('');
   const [shownBucket, setShownBucket] = useState(60);
   const [shownZoom, setShownZoom] = useState(null);
   const [shownDomain, setShownDomain] = useState(null);
@@ -1345,6 +1346,11 @@ function TimeSeriesChart({ refreshKey, onBusy }) {
       const payload = await res.json();
       if (signal.aborted) return;
       if (!res.ok) throw new Error(payload.error || 'Measurements could not be loaded.');
+      const freshness = res.headers?.get('X-Data-Freshness');
+      const publishedAt = res.headers?.get('X-Data-Generated-At');
+      setRefreshWarning(freshness && freshness !== 'ready'
+        ? `Showing last published data. ${freshness === 'failed' ? 'The latest refresh failed.' : freshness === 'refreshing' ? 'New data is still being prepared.' : 'Refresh status is unavailable.'}${publishedAt ? ` Last successful publication: ${publishedAt}.` : ''}`
+        : '');
       if (payload.instrument_id !== inst || (meas && payload.measurement !== meas)) {
         throw new Error('The response does not match the selected instrument and measurement.');
       }
@@ -1552,6 +1558,7 @@ function TimeSeriesChart({ refreshKey, onBusy }) {
         {chartPending ? <span className="chart-refresh-status" role="status"><RefreshCw size={15} aria-hidden="true" className="refresh-spinner" /> <span>Refreshing measurements…</span></span>
           : shownDomain && !appliedQuery.s && !appliedQuery.e && !zoom && <span>Last 14 days</span>}
       </div>
+      {refreshWarning && <p className="chart-refresh-status" role="status">{refreshWarning}</p>}
       {seriesError ? (
         <div className="chart-empty" role="alert">{seriesError}</div>
       ) : series.length ? (

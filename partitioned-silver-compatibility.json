@@ -1,0 +1,14 @@
+{
+  "baseline_rows": 206879,
+  "late_rows_added": 30,
+  "incoming_utc_dates": {
+    "2026-10-15": 30
+  },
+  "existing_rows_with_changed_source_index": 0,
+  "utc_partitions_with_changed_source_index": 0,
+  "changed_source_index_by_utc_day": {},
+  "unmodified_rows": 206879,
+  "examples": [],
+  "dates_changed_outside_incoming_dates": [],
+  "note": "Read-only comparison of previously validated real BC baseline and legacy late-arrival oracle; SHA-256 identifies byte-identical observations."
+}

@@ -37,7 +37,12 @@ def restrict(api, event):
         return None, api.response(400, {'error': 'Start must not be in the future.'})
     params['start'] = (start or lower).replace(tzinfo=timezone.utc).isoformat()
     params['end'] = min(end or upper, upper).replace(tzinfo=timezone.utc).isoformat()
-    return {**event, 'queryStringParameters': params}, None
+    return {**event, 'queryStringParameters': params,
+        '_public_time_bounds': {
+            'requested': [value.replace(tzinfo=timezone.utc).isoformat() if value is not None else None
+                          for value in (start, end)],
+            'allowed': [floor.isoformat(), ceiling.isoformat()],
+        }}, None
 
 
 def export_response(api, result):
