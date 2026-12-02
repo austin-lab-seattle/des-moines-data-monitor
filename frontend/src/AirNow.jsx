@@ -358,8 +358,6 @@ export default function AirNow({ onNavigate }) {
 
   const [slideId, setSlideId] = useState('SMPS');
   const [fading, setFading] = useState(false);
-  // Reduced motion starts paused; Play still lets the reader turn rotation on.
-  const [paused, setPaused] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   const [held, setHeld] = useState({ hover: false, focus: false });
   const [reduced, setReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   useEffect(() => {
@@ -383,7 +381,9 @@ export default function AirNow({ onNavigate }) {
     const next = slides[(i + dir + slides.length) % slides.length].pollutant.id;
     if (next !== slideId) showSlide(next, !reduced);
   }, [slides, slideId, showSlide, reduced]);
-  const rotating = slides.length > 1 && !paused && !held.hover && !held.focus && !state.loading;
+  // Rotates every 5 s; the pointer or keyboard focus on the hero holds the current slide
+  // (a mouse click on a dot leaves focus there, which must not stop rotation).
+  const rotating = slides.length > 1 && !held.hover && !held.focus && !state.loading;
   useEffect(() => {
     if (!rotating) return undefined;
     const timer = setTimeout(() => { if (!document.hidden) step(1); }, 5000);
@@ -423,7 +423,7 @@ export default function AirNow({ onNavigate }) {
         </SiteBar>
         <div className="an-carousel" aria-roledescription="carousel" aria-label="Latest hour by measurement"
           onMouseEnter={() => setHeld(h => ({ ...h, hover: true }))} onMouseLeave={() => setHeld(h => ({ ...h, hover: false }))}
-          onFocus={() => setHeld(h => ({ ...h, focus: true }))} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setHeld(h => ({ ...h, focus: false })); }}>
+          onFocus={e => { if (e.target.matches?.(':focus-visible')) setHeld(h => ({ ...h, focus: true })); }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setHeld(h => ({ ...h, focus: false })); }}>
           <div className={`an-slide ${fading ? 'an-fade' : ''}`} role="group" aria-roledescription="slide"
             aria-label={hero ? `${hero.pollutant.name}, ${Math.max(1, slides.findIndex(r => r.pollutant.id === hero.pollutant.id) + 1)} of ${Math.max(1, slides.length)}` : undefined} aria-live={rotating ? 'off' : 'polite'}>
         <div className="an-pad" id="an-headline">
@@ -448,11 +448,10 @@ export default function AirNow({ onNavigate }) {
           </div>
           {slides.length > 1 && (
             <div className="an-dots an-pad">
-              <button type="button" className="an-dot-toggle" onClick={() => setPaused(p => !p)} aria-pressed={paused}>{paused ? 'Play' : 'Pause'}</button>
               <div className="an-dot-list" role="group" aria-label="Choose a measurement">
                 {slides.map(r => (
                   <button key={r.pollutant.id} type="button" className="an-dot" aria-label={r.pollutant.name} aria-current={r.pollutant.id === hero?.pollutant.id ? 'true' : undefined}
-                    onClick={() => { setPaused(true); showSlide(r.pollutant.id, !reduced); }} />
+                    onClick={() => showSlide(r.pollutant.id, !reduced)} />
                 ))}
               </div>
               <span className="an-dot-name">{hero?.pollutant.name}</span>

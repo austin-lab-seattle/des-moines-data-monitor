@@ -246,32 +246,62 @@ test('Observations and Developers share the masthead and fit a phone screen', as
   }
 });
 
-test('the hero moves to the next measurement every five seconds, and pauses', async ({ page }) => {
+test('the hero moves to the next measurement every five seconds, with no Play or Pause button', async ({ page }) => {
   await page.clock.install({ time: NOW });
   await mockNow(page);
   await page.goto('/');
   const eyebrow = page.locator('.an-eyebrow');
   await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(page.getByRole('button', { name: /^(Play|Pause)$/ })).toHaveCount(0);
   await page.mouse.move(5, 890);
   await page.clock.fastForward(5400);
   await expect(eyebrow).toHaveText('Fine particles, 11 PM to 12 AM');
   await expect(page.locator('.an-slide')).toHaveAttribute('aria-label', 'Fine particles, 2 of 5');
-  await page.getByRole('button', { name: 'Pause' }).click();
-  await page.clock.fastForward(12000);
-  await expect(eyebrow).toHaveText('Fine particles, 11 PM to 12 AM');
+  // Choosing a dot jumps there; rotation carries on from it.
   await page.getByRole('button', { name: 'Carbon dioxide' }).click();
   await expect(eyebrow).toHaveText('Carbon dioxide, 11 PM to 12 AM');
-  await expect(page.getByRole('button', { name: 'Play' })).toBeVisible();
+  await page.mouse.move(5, 890);
+  await page.clock.fastForward(5400);
+  await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
 });
 
-test('reduced motion starts the hero paused', async ({ page }) => {
+test('keyboard focus in the hero holds the current measurement', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.goto('/');
+  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+  await page.mouse.move(5, 890);
+  await page.getByRole('button', { name: 'Refresh' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(page.locator('.an-carousel :focus-visible')).toHaveCount(1);
+  await page.clock.fastForward(12000);
+  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+});
+
+test('the pointer over the hero holds the current measurement', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.goto('/');
+  const eyebrow = page.locator('.an-eyebrow');
+  await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
+  await page.locator('.an-carousel').hover();
+  await page.clock.fastForward(12000);
+  await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
+  await page.mouse.move(5, 890);
+  await page.clock.fastForward(5400);
+  await expect(eyebrow).toHaveText('Fine particles, 11 PM to 12 AM');
+});
+
+test('reduced motion still rotates, without the fade', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.clock.install({ time: NOW });
   await mockNow(page);
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Play' })).toBeVisible();
-  await page.clock.fastForward(12000);
   await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+  await page.mouse.move(5, 890);
+  await page.clock.fastForward(5400);
+  await expect(page.locator('.an-eyebrow')).toHaveText('Fine particles, 11 PM to 12 AM');
+  await expect(page.locator('.an-slide.an-fade')).toHaveCount(0);
 });
 
 test('Refresh reloads every measurement', async ({ page }) => {

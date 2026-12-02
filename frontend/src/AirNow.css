@@ -69,8 +69,7 @@
 .an-dot-list { display: flex; gap: 10px; }
 .an-dot { all: unset; cursor: pointer; width: 10px; height: 10px; border: 1.5px solid #fff; border-radius: 50%; }
 .an-dot[aria-current='true'] { background: #fff; }
-.an-dot:focus-visible, .an-dot-toggle:focus-visible { outline: 3px solid var(--field); outline-offset: 3px; }
-.an-dot-toggle { all: unset; cursor: pointer; min-width: 44px; text-decoration: underline; text-underline-offset: 3px; }
+.an-dot:focus-visible { outline: 3px solid var(--field); outline-offset: 3px; }
 .an-dot-name { color: #C9D1DD; }
 @media (prefers-reduced-motion: reduce) { .an-slide { transition: none; } }
 
