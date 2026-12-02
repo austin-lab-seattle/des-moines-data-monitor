@@ -251,8 +251,9 @@ export default function ObservationsPage({ onNavigate }) {
         if (!res.ok) throw new Error(payload.error || 'Averages could not be loaded.');
         const freshness = res.headers?.get('X-Data-Freshness');
         const publishedAt = res.headers?.get('X-Data-Generated-At');
-        const warning = freshness && freshness !== 'ready'
-          ? `Showing last published data. ${freshness === 'failed' ? 'The latest refresh failed.' : freshness === 'refreshing' ? 'New data is still being prepared.' : 'Refresh status is unavailable.'}${publishedAt ? ` Last successful publication: ${publishedAt}.` : ''}` : '';
+        // A routine rebuild ("refreshing") still serves the latest published data; only a failed update is worth saying.
+        const warning = freshness === 'failed'
+          ? `The latest update failed, so this shows data published ${publishedAt && Number.isFinite(Date.parse(publishedAt)) ? `at ${when(Date.parse(publishedAt), Date.now())}` : 'earlier'}.` : '';
         if (payload.instrument_id !== inst || payload.measurement !== meas) throw new Error('The response does not match the selected instrument and measurement.');
         if ((payload.bucket_minutes ?? 60) !== b) throw new Error('The response has a different time interval.');
         if ((payload.series || []).some(p => !Number.isFinite(p.v) || !/(Z|[+-]\d{2}:?\d{2})$/i.test(p.t) || !Number.isFinite(Date.parse(p.t)))) throw new Error('Invalid chart values or timestamps were returned.');

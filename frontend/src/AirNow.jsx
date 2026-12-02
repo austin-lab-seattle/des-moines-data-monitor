@@ -390,8 +390,6 @@ export default function AirNow({ onNavigate }) {
     return () => clearTimeout(timer);
   }, [rotating, step, slideId]);
   const latestAt = rows.reduce((acc, r) => Math.max(acc, r.item.latestAt || 0), 0);
-  const delayed = rows.filter(r => r.item.freshness && r.item.freshness !== 'ready');
-  const unavailable = rows.filter(r => (r.item.failed && !r.item.loadingRow) || r.item.stale);
   const negative = rows.some(r => r.summary.value !== null && r.summary.value < 0);
   const hourText = win ? hourRange(win.end - HOUR_MS) : '';
   const heroState = !hero || hero.item.loadingRow || state.loading ? 'loading' : hero.item.failed ? 'failed' : 'ready';
@@ -462,12 +460,6 @@ export default function AirNow({ onNavigate }) {
           )}
         </div>
         <div className="an-pad">
-          {(delayed.length > 0 || (unavailable.length > 0 && !state.failed)) && (
-            <p className="an-notice" role="status">
-              {delayed.length > 0 && `Showing the last published data for ${delayed.map(r => r.pollutant.name.toLowerCase()).join(', ')}; new data is still being prepared. `}
-              {unavailable.length > 0 && `Could not refresh ${unavailable.map(r => r.pollutant.name.toLowerCase()).join(', ')}.${unavailable.some(r => r.item.stale) ? ' Showing the previous values.' : ''}`}
-            </p>
-          )}
         </div>
       </section>
 
@@ -540,8 +532,9 @@ export default function AirNow({ onNavigate }) {
                 <td><Chem text={r.pollutant.instrument} /><small>{r.pollutant.id}</small></td>
                 <td><Chem text={r.pollutant.measures} /></td>
                 <td>{r.item.latestAt ? readingStamp(r.item.latestAt, win.now) : '—'}</td>
-                <td className={!r.item.loadingRow && (r.quiet || r.item.failed) ? 'an-bad' : ''}>
-                  {r.item.loadingRow ? '…' : r.item.failed ? 'Could not load' : r.quiet ? (r.item.latestAt ? `No data since ${dayLabel(r.item.latestAt)}` : 'No recent data') : 'Reporting'}
+                <td className={!r.item.loadingRow && (r.quiet || r.item.failed || r.item.stale || r.item.freshness === 'failed') ? 'an-bad' : ''}>
+                  {r.item.loadingRow ? '…' : r.item.failed ? 'Could not load' : r.quiet ? (r.item.latestAt ? `No data since ${dayLabel(r.item.latestAt)}` : 'No recent data')
+                    : r.item.stale ? 'Refresh failed' : r.item.freshness === 'failed' ? 'Update delayed' : 'Reporting'}
                 </td>
               </tr>
             ))}

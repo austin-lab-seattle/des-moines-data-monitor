@@ -210,3 +210,23 @@ test('Observations and Developers fit tablet and phone widths', async ({ page })
     }
   }
 });
+
+test('Observations says nothing during a routine rebuild and names a failed update', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  let freshness = 'refreshing';
+  await mockApi(page);
+  await page.route('**/air-quality/v1/timeseries?**', async route => {
+    const url = new URL(route.request().url());
+    const id = url.searchParams.get('instrument');
+    await route.fulfill({
+      json: { instrument_id: id, measurement: url.searchParams.get('measurement'), measurements: measurements[id], bucket_minutes: Number(url.searchParams.get('bucket_minutes')), series: [] },
+      headers: { 'X-Data-Freshness': freshness, 'X-Data-Generated-At': '2026-11-15T21:05:00+00:00' },
+    });
+  });
+  await page.goto('/observations');
+  await expect(page.getByText('Showing hourly averages')).toBeVisible();
+  await expect(page.locator('main')).not.toContainText(/last published|being prepared|update failed/i);
+  freshness = 'failed';
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByText('The latest update failed, so this shows data published at 1:05 PM.')).toBeVisible();
+});
