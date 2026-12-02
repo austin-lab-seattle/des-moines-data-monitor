@@ -24,6 +24,23 @@ class FakePaginator:
         return [{"Contents": [item for item in self.s3.objects if item["Key"].startswith(Prefix)]}]
 
 
+class TrackedBody(io.BytesIO):
+    def __init__(self, data, reads):
+        super().__init__(data)
+        self.reads = reads
+
+    def read(self, *args):
+        self.reads.append(1)
+        return super().read(*args)
+
+
+def manifest(instrument, lasts, layout="utc-date-row-key-1"):
+    chunks = [{"key": f"{instrument}/silver/date=x/{i}.json.gz", "count": 1, "first": last, "last": last}
+              for i, last in enumerate(lasts)]
+    return json.dumps({"layout": layout, "instrument_id": instrument,
+                       "partitions": {"2026-09-17": {"chunks": chunks}}})
+
+
 class FakeS3:
     class exceptions:
         NoSuchKey = FakeNoSuchKey
@@ -33,6 +50,7 @@ class FakeS3:
         self.state = state
         self.silver = silver or {}
         self.errors = {}
+        self.silver_reads = []
 
     def get_paginator(self, name):
         return FakePaginator(self)
@@ -49,7 +67,7 @@ class FakeS3:
             if Key not in self.silver:
                 raise FakeNoSuchKey("Silver not found")
             data = self.silver[Key].encode()
-            return {"Body": io.BytesIO(data), "ETag": hashlib.sha256(data).hexdigest()}
+            return {"Body": TrackedBody(data, self.silver_reads), "ETag": hashlib.sha256(data).hexdigest()}
         if self.state is None:
             raise FakeNoSuchKey()
         return {"Body": io.BytesIO(json.dumps(self.state).encode())}
@@ -98,10 +116,8 @@ class UploadFreshnessMonitorTests(unittest.TestCase):
         return {"Key": key, "Size": 42, "LastModified": self.now - timedelta(hours=age_hours)}
 
     def silver(self, age_hours=1, instrument="NO2-CAPS"):
-        header = "Scan Number,DateTime Sample Start,Total Concentration (#/cm³)" if instrument == "SMPS" else "Concentration,Timestamp"
         stamp = (self.now - timedelta(hours=age_hours)).isoformat()
-        row = f"1,{stamp},1000" if instrument == "SMPS" else f"10,{stamp}"
-        return {f"{instrument}/silver/{instrument}_data.csv": f"{header}\n{row}\n"}
+        return {f"{instrument}/silver/manifest.json": manifest(instrument, [stamp])}
 
     def test_empty_bucket_remains_unarmed_and_sends_nothing(self):
         s3, ses = FakeS3(), FakeSES()
@@ -187,7 +203,7 @@ class UploadFreshnessMonitorTests(unittest.TestCase):
         monitor.run_monitor(s3, ses, self.now)
         s3.objects = [self.bronze(.1), self.bronze(9, "SMPS/bronze/old.csv")]
         s3.silver.update(self.silver(9, "SMPS"))
-        s3.errors["NO2-CAPS/silver/NO2-CAPS_data.csv"] = PermissionError("denied")
+        s3.errors["NO2-CAPS/silver/manifest.json"] = PermissionError("denied")
         result = monitor.run_monitor(s3, ses, self.now)
         self.assertFalse(result["recovery_sent"])
         self.assertEqual(["SMPS"], result["new_alerts"])
@@ -219,18 +235,17 @@ class UploadFreshnessMonitorTests(unittest.TestCase):
         self.assertEqual([], ses.messages)
         self.assertIsNone(s3.state)
 
-    def test_latest_reading_is_maximum_valid_timestamp_not_last_row_or_object_mtime(self):
-        key = "SMPS/silver/SMPS_data.csv"
-        s3 = FakeS3(silver={key: "Scan Number,DateTime Sample Start,Total Concentration (#/cm³)\n"
-                    "1,17/09/2026 10:30:00,100\n2,17/09/2026 09:00:00,100\n"
-                    "3,garbage,100\n4,17/09/2026 11:00:00,100,EXTRA\n"})
+    def test_latest_reading_is_maximum_chunk_time_not_last_chunk_or_object_mtime(self):
+        key = "SMPS/silver/manifest.json"
+        s3 = FakeS3(silver={key: manifest("SMPS", ["2026-09-17T17:30:00+00:00", "2026-09-17T16:00:00.250000+00:00",
+                                                   "garbage", None])})
         stamp, _ = monitor.latest_reading(s3, "SMPS", {}, self.now)
         self.assertEqual("2026-09-17T17:30:00+00:00", stamp.isoformat())
 
     def test_future_and_invalid_timestamps_cannot_manufacture_freshness(self):
-        key = "NO2-CAPS/silver/NO2-CAPS_data.csv"
-        for stamp in ["2027-09-17T18:00:00Z", "invalid"]:
-            s3 = FakeS3([self.bronze(.1)], silver={key: f"Concentration,Timestamp\n10,{stamp}\n"})
+        key = "NO2-CAPS/silver/manifest.json"
+        for stamp in ["2027-09-17T18:00:00+00:00", "invalid"]:
+            s3 = FakeS3([self.bronze(.1)], silver={key: manifest("NO2-CAPS", [stamp])})
             result = monitor.run_monitor(s3, FakeSES(), self.now)
             self.assertEqual("unknown", result["status"])
             self.assertIsNone(result["instruments"]["NO2-CAPS"]["last_reading_at"])
@@ -260,8 +275,9 @@ class UploadFreshnessMonitorTests(unittest.TestCase):
     def test_cached_source_keeps_actual_reading_time_not_rebuild_time(self):
         s3, ses = FakeS3([self.bronze(.1)], silver=self.silver(5.5)), FakeSES()
         monitor.run_monitor(s3, ses, self.now)
-        with mock.patch.object(monitor, "datetime_for_record", side_effect=AssertionError("should reuse unchanged ETag")):
-            result = monitor.run_monitor(s3, ses, self.now + timedelta(hours=1))
+        s3.silver_reads.clear()
+        result = monitor.run_monitor(s3, ses, self.now + timedelta(hours=1))
+        self.assertEqual([], s3.silver_reads, "unchanged manifest ETag should reuse the parsed time")
         self.assertTrue(result["alert_sent"])
         self.assertEqual(["stale-reading"], result["instruments"]["NO2-CAPS"]["reasons"])
 
@@ -273,16 +289,24 @@ class UploadFreshnessMonitorTests(unittest.TestCase):
         self.assertFalse(result["recovery_sent"])
         self.assertIn("upload", result["instruments"]["NO2-CAPS"]["check_errors"])
 
-    def test_all_five_sources_use_same_pacific_time_as_dashboard(self):
-        cases = {
-            "BC-MA200": "Date / time local,BC1\n2026/09/17 10:30:00,100",
-            "CO2-LICOR": "System_Date_(Y-M-D),System_Time_(h:m:s),CO2_(umol_mol-1)\n2026-09-17,10:30:00,420",
-            "NEPH-PM25": "Date_Time,PM2.5 (µg/m³)\n2026-09-17 10:30:00,5",
-            "NO2-CAPS": "Concentration,Timestamp\n10,2026-09-17 10:30:00",
-            "SMPS": "Scan Number,DateTime Sample Start,Total Concentration (#/cm³)\n1,17/09/2026 10:30:00,1000",
-        }
-        for instrument, csv in cases.items():
-            s3 = FakeS3(silver={f"{instrument}/silver/{instrument}_data.csv": csv})
+    def test_retired_monolithic_csv_is_not_a_reading_source(self):
+        # Regression: after the partitioned cutover the old CSV froze and caused a false alarm.
+        fresh = (self.now - timedelta(minutes=5)).isoformat()
+        s3 = FakeS3([self.bronze(.1)], silver={"NO2-CAPS/silver/NO2-CAPS_data.csv": f"Concentration,Timestamp\n10,{fresh}\n"})
+        result = monitor.run_monitor(s3, FakeSES(), self.now)
+        self.assertIsNone(result["instruments"]["NO2-CAPS"]["last_reading_at"])
+        self.assertIn("reading", result["instruments"]["NO2-CAPS"]["check_errors"])
+
+    def test_manifest_for_other_layout_or_instrument_is_rejected(self):
+        fresh = (self.now - timedelta(minutes=5)).isoformat()
+        for body in [manifest("NO2-CAPS", [fresh], layout="old"), manifest("SMPS", [fresh])]:
+            s3 = FakeS3(silver={"NO2-CAPS/silver/manifest.json": body})
+            with self.assertRaisesRegex(ValueError, "Unsupported Silver manifest"):
+                monitor.latest_reading(s3, "NO2-CAPS", {}, self.now)
+
+    def test_all_five_instruments_read_their_own_manifest(self):
+        for instrument in ["BC-MA200", "CO2-LICOR", "NEPH-PM25", "NO2-CAPS", "SMPS"]:
+            s3 = FakeS3(silver={f"{instrument}/silver/manifest.json": manifest(instrument, ["2026-09-17T17:30:00+00:00"])})
             stamp, _ = monitor.latest_reading(s3, instrument, {}, self.now)
             self.assertEqual("2026-09-17T17:30:00+00:00", stamp.isoformat(), instrument)
 
