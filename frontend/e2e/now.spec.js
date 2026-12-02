@@ -1,0 +1,232 @@
+import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+const HOUR = 3600000;
+const NOW = new Date('2026-10-07T07:30:00Z'); // 12:30 AM Pacific; last full hour 06:00 to 07:00 UTC
+const columns = {
+  'BC-MA200': 'IR BCc', 'CO2-LICOR': 'CO2_(umol_mol-1)', 'NEPH-PM25': 'PM2.5 (µg/m³)', 'NO2-CAPS': 'Concentration', SMPS: 'Total Concentration (#/cm³)',
+};
+
+// Hourly means 100, 101, ... for every hour in the request, except the last full hour.
+const ramp = (query, last = 105) => {
+  const out = [];
+  const start = Date.parse(query.get('start'));
+  const end = Math.floor(Date.parse(query.get('end')) / HOUR) * HOUR;
+  for (let t = start, i = 0; t < end; t += HOUR, i++) out.push({ t: new Date(t).toISOString().replace('.000Z', 'Z'), v: t === end - HOUR ? last : 100 + i, n: 60 });
+  return out;
+};
+
+async function mockNow(page, { series = q => ramp(q), latest = () => '2026-10-07T07:06:59+00:00', seriesStatus = () => 200 } = {}) {
+  const errors = [];
+  const requests = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/air-quality/**', async route => {
+    const url = new URL(route.request().url());
+    const id = url.searchParams.get('instrument');
+    requests.push(url);
+    if (url.pathname.endsWith('/timeseries') && columns[id]) {
+      const status = seriesStatus(id, url.searchParams);
+      if (status !== 200) return route.fulfill({ status, json: { error: 'CI-only failure' } });
+      return route.fulfill({
+        json: { instrument_id: id, measurement: url.searchParams.get('measurement'), measurements: [columns[id]], bucket_minutes: 60, series: series(url.searchParams, id) },
+        headers: { 'X-Data-Freshness': 'ready' },
+      });
+    }
+    if (url.pathname.endsWith('/observations') && columns[id]) {
+      const stamp = latest(id);
+      if (!stamp) return route.fulfill({ status: 404, json: { error: 'Records not found' } });
+      return route.fulfill({ json: { instrument_id: id, columns: [columns[id]], rows: [{ row_key: `${id}-0`, timestamp_iso: stamp, values: { [columns[id]]: '1' } }] } });
+    }
+    return route.fulfill({ status: 503, json: { error: 'Unexpected API route' } });
+  });
+  return { errors, requests };
+}
+
+test('the last full hour is ranked against earlier hours and stated plainly', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  const { errors, requests } = await mockNow(page);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(page.locator('.an-lede')).toHaveText('Particle number averaged 105 per cm³ from 11 PM to 12 AM, lower than 98 percent of the 334 hourly averages since September 23.');
+  const row = name => page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name, exact: true }) });
+  await expect(row('Fine particles')).toContainText('105.0');
+  await expect(row('Fine particles')).toContainText('Lower than usual');
+  await expect(row('Carbon dioxide').locator('.an-num')).toHaveText('105');
+  await expect(page.locator('.an-stamp')).toHaveText('Latest reading 12:06 AM');
+  await expect(page.locator('.an-inst tbody tr')).toHaveCount(5);
+  await expect(page.locator('.an-inst tbody')).not.toContainText('No data');
+  const series = requests.filter(url => url.pathname.endsWith('/timeseries'));
+  expect(series).toHaveLength(5);
+  for (const url of series) {
+    expect(url.searchParams.get('bucket_minutes')).toBe('60');
+    expect(url.searchParams.get('start')).toBe('2026-09-23T08:00:00.000Z');
+    expect(url.searchParams.get('measurement')).toBe(columns[url.searchParams.get('instrument')]);
+  }
+  expect(requests.some(url => url.pathname.endsWith('/summary'))).toBe(false);
+  await expect(page.locator('body')).not.toContainText(/healthy|unhealthy|safe|dangerous|cleaner|dirtier/i);
+  expect(errors).toEqual([]);
+});
+
+test('the highest hour and a usual hour use the matching headline', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page, { series: q => ramp(q, 10000) });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Highest in two weeks.');
+  await page.unrouteAll();
+  await mockNow(page, { series: q => ramp(q, 267) });
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('About usual.');
+  await expect(page.locator('.an-lede')).toContainText('in the middle half of the 334 hourly averages');
+});
+
+test('CSV holds the API hourly means unrounded with blank missing hours', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page, { series: (q, id) => ramp(q, id === 'NO2-CAPS' ? 2.123456789 : 105).filter((_, i) => id !== 'SMPS' || i !== 3) });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('Air near Sea-Tac.');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download hourly averages (CSV)' }).click();
+  const csv = (await readFile(await (await download).path(), 'utf8')).trim().split('\n');
+  expect(csv[0]).toBe('hour_start_utc,hour_start_pacific,SMPS Total Concentration (#/cm³) (particles/cm³) hourly mean,NEPH-PM25 PM2.5 (µg/m³) (µg/m³) hourly mean,NO2-CAPS Concentration (ppb) hourly mean,BC-MA200 IR BCc (ng/m³) hourly mean,CO2-LICOR CO2_(umol_mol-1) (ppm) hourly mean');
+  expect(csv).toHaveLength(336);
+  expect(csv[4]).toBe('2026-09-23T11:00:00Z,"09/23/2026, 04:00",,103,103,103,103');
+  expect(csv.at(-1)).toBe('2026-10-07T06:00:00Z,"10/06/2026, 23:00",105,105,2.123456789,105,105');
+});
+
+test('a stopped instrument and a failed request do not blank the page', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  const { errors } = await mockNow(page, {
+    series: (q, id) => id === 'BC-MA200' ? ramp(q).filter(p => Date.parse(p.t) < Date.parse('2026-10-05T00:00:00Z')) : ramp(q),
+    latest: id => id === 'BC-MA200' ? '2026-10-04T23:56:00+00:00' : '2026-10-07T07:06:59+00:00',
+    seriesStatus: id => id === 'NO2-CAPS' ? 503 : 200,
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  const row = name => page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name, exact: true }) });
+  await expect(row('Black carbon')).toContainText('Not reporting');
+  await expect(row('Black carbon')).toContainText('Latest reading Oct 4, 4:56 PM');
+  await expect(row('Nitrogen dioxide')).toContainText('Could not load');
+  await expect(row('Carbon dioxide').locator('.an-num')).toHaveText('105');
+  await expect(page.locator('.an-notice')).toHaveText('Could not refresh nitrogen dioxide.');
+  await expect(page.locator('.an-inst tbody tr').filter({ hasText: 'BC-MA200' })).toContainText('No data since Oct 4');
+  expect(errors).toEqual([]);
+});
+
+test('a slow instrument does not hold back the others', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  await mockNow(page);
+  await page.route('**/air-quality/v1/timeseries?**', async route => {
+    if (new URL(route.request().url()).searchParams.get('instrument') === 'SMPS') await waiting;
+    return route.fallback();
+  });
+  await page.goto('/');
+  const row = name => page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name, exact: true }) });
+  await expect(row('Carbon dioxide').locator('.an-num')).toHaveText('105');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Air near Sea-Tac.');
+  await expect(page.locator('.an-lede')).toHaveText('Loading the latest hourly averages.');
+  release();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+});
+
+test('refresh runs every five minutes, pauses while hidden and keeps values after a failure', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  let reads = 0, fail = false;
+  await mockNow(page, { seriesStatus: id => { if (id === 'NO2-CAPS') reads++; return id === 'NO2-CAPS' && fail ? 503 : 200; } });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  expect(reads).toBe(1);
+  await page.clock.fastForward(60000);
+  expect(reads).toBe(1);
+  fail = true;
+  await page.clock.fastForward(240001);
+  await expect(page.locator('.an-notice')).toHaveText('Could not refresh nitrogen dioxide. Showing the previous values.');
+  const row = page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name: 'Nitrogen dioxide', exact: true }) });
+  await expect(row.locator('.an-num')).toHaveText('105.0');
+  const afterFailure = reads;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.fastForward(900000);
+  expect(reads).toBe(afterFailure);
+  fail = false;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.locator('.an-notice')).toHaveCount(0);
+});
+
+test('one transient error recovers on retry without a notice', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  let failures = 0;
+  await mockNow(page, { seriesStatus: id => id === 'NO2-CAPS' && failures++ === 0 ? 503 : 200 });
+  await page.goto('/');
+  const row = page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name: 'Nitrogen dioxide', exact: true }) });
+  await expect(row.locator('.an-num')).toHaveText('105.0');
+  await expect(page.locator('.an-notice')).toHaveCount(0);
+  expect(failures).toBe(2);
+});
+
+test('phone width keeps everything on screen and the headline wraps', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const lines = await page.getByRole('heading', { level: 1 }).evaluate(el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).fontSize)));
+  expect(lines).toBeGreaterThanOrEqual(2);
+});
+
+test('the desktop headline fills the width without overflowing', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(() => page.getByRole('heading', { level: 1 }).evaluate(h => {
+    const span = h.firstElementChild.getBoundingClientRect().width;
+    return span <= h.clientWidth && span > h.clientWidth * 0.95;
+  })).toBe(true);
+});
+
+test('navigation reaches Observations and Developers, and aircraft URLs stay closed', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  const { errors } = await mockNow(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Observations' }).click();
+  await expect(page).toHaveURL(/\/observations$/);
+  await expect(page.getByRole('heading', { name: 'Observation explorer' })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Now' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Developers' }).click();
+  await expect(page).toHaveURL(/\/developers$/);
+  for (const path of ['/aircraft', '/lab/aircraft']) {
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(page.locator('.flights-map')).toHaveCount(0);
+    await expect(page.getByRole('navigation', { name: 'Main' })).not.toContainText('Aircraft');
+  }
+  expect(errors).toEqual([]);
+});
+
+test('tabs switch the two-week chart by keyboard', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.goto('/');
+  const tab = page.getByRole('tab', { name: 'Particle number' });
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  await tab.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: 'Fine particles' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tab', { name: 'Fine particles' })).toBeFocused();
+  await expect(page.locator('.an-c-title')).toContainText('Fine particles, hourly average');
+  await page.locator('.an-chart').focus();
+  await page.keyboard.press('End');
+  await expect(page.locator('.an-tip')).toContainText('105.0 µg/m³');
+});

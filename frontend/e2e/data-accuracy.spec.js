@@ -1,15 +1,16 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { formatReadingValue, formatSummaryReadingValue } from '../src/dataPresentation.js';
+import { POLLUTANTS, formatValue } from '../src/airNow.js';
 
 // Exercise real Python handlers against CI-only Silver data. Independent
 // expected values in that script make a wrong backend mean fail this suite.
 const contract = JSON.parse(execFileSync('python3', ['../scripts/quality/accuracy_contract.py'], { encoding: 'utf8' }));
-const names = { 'BC-MA200': 'Black carbon', 'CO2-LICOR': 'Carbon dioxide', 'NEPH-PM25': 'Fine particles', 'NO2-CAPS': 'Nitrogen dioxide', SMPS: 'Particle number' };
 
-test('all five instruments display real handler observations and export independently verified means', async ({ page }) => {
+test('all five instruments display independently verified hourly means and export them', async ({ page }) => {
   expect(contract.synthetic_ci_only).toBe(true);
+  // The contract's hourly mean starts at 07:00 UTC, so it is the last full hour at 08:10 UTC.
+  await page.clock.install({ time: new Date('2026-10-07T08:10:00Z') });
   await page.route('**/air-quality/**', async route => {
     const url = new URL(route.request().url());
     const item = contract.instruments[url.searchParams.get('instrument')];
@@ -19,14 +20,12 @@ test('all five instruments display real handler observations and export independ
   });
   await page.goto('/');
   for (const [id, item] of Object.entries(contract.instruments)) {
-    const card = page.getByRole('button', { name: `View latest readings from ${names[id]}` });
-    await expect(card.locator('.pollutant-value')).toHaveText(formatSummaryReadingValue(item.expectedLatest, id));
-    await card.click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.locator('tbody tr')).toHaveCount(2);
-    await expect(dialog.locator('tbody tr').first().locator('td').nth(1)).toHaveText(formatReadingValue(item.expectedLatest));
-    await expect(dialog.locator('tbody tr').first()).toContainText('12:00:05 AM');
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    const pollutant = POLLUTANTS.find(p => p.id === id);
+    const row = page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name: pollutant.name, exact: true }) });
+    await expect(row.locator('.an-num')).toHaveText(formatValue(Number(item.expectedMean), pollutant.decimals));
+  }
+  await page.goto('/observations');
+  for (const [id, item] of Object.entries(contract.instruments)) {
     await page.locator('.chart-controls select').nth(0).selectOption(id);
     await expect(page.locator('.chart-controls select').nth(1)).toHaveValue(item.column);
     await expect(page.getByRole('button', { name: 'Chart CSV', exact: true })).toBeEnabled();
@@ -39,7 +38,7 @@ test('all five instruments display real handler observations and export independ
 
 test('a mismatched backend response never plots values under the selected instrument', async ({ page }) => {
   await page.route('**/air-quality/**', route => route.fulfill({ json: contract.instruments['NO2-CAPS'].timeseries }));
-  await page.goto('/');
+  await page.goto('/observations');
   await expect(page.getByRole('alert').filter({ hasText: 'does not match the selected instrument' })).toBeVisible();
   await expect(page.locator('.chart-plot')).toHaveCount(0);
 });
