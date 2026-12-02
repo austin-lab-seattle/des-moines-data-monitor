@@ -201,8 +201,9 @@ test('navigation reaches Observations and Developers, and aircraft URLs stay clo
   await page.goto('/');
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Observations' }).click();
   await expect(page).toHaveURL(/\/observations$/);
-  await expect(page.getByRole('heading', { name: 'Observation explorer' })).toBeVisible();
-  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Now' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Observations' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Observations' })).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Now' }).click();
   await expect(page).toHaveURL(/\/$/);
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Developers' }).click();
   await expect(page).toHaveURL(/\/developers$/);
@@ -229,4 +230,17 @@ test('tabs switch the two-week chart by keyboard', async ({ page }) => {
   await page.locator('.an-chart').focus();
   await page.keyboard.press('End');
   await expect(page.locator('.an-tip')).toContainText('105.0 µg/m³');
+});
+
+test('Observations and Developers share the masthead and fit a phone screen', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [path, label] of [['/observations', 'Observations'], ['/developers', 'Developers']]) {
+    await page.goto(path);
+    const nav = page.getByRole('navigation', { name: 'Main' });
+    await expect(nav.getByRole('link', { name: label })).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('button', { name: /dark theme/i })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
 });

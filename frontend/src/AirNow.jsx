@@ -283,6 +283,28 @@ function DetailChart({ pollutant, values, summary, start }) {
   );
 }
 
+const VIEW_PATHS = { overview: '/', review: '/observations', api: '/developers' };
+
+// Shared masthead for every public page; `children` fills the right-hand slot.
+export function SiteBar({ active, onNavigate, children }) {
+  const go = (event, view) => { event.preventDefault(); onNavigate(view); };
+  const link = (view, label) => (
+    <a href={VIEW_PATHS[view]} aria-current={active === view ? 'page' : undefined} onClick={e => go(e, view)}>{label}</a>
+  );
+  return (
+    <header className="an-bar an-pad">
+      <a className="an-mark" href="/" onClick={e => go(e, 'overview')}>Des Moines Air</a>
+      <nav aria-label="Main">
+        {link('overview', 'Now')}
+        {active === 'overview' && <a href="#weeks" className="an-nav-anchor">Past two weeks</a>}
+        {link('review', 'Observations')}
+        {link('api', 'Developers')}
+      </nav>
+      <div className="an-bar-end">{children}</div>
+    </header>
+  );
+}
+
 export default function AirNow({ onNavigate }) {
   const [state, setState] = useState({ loading: true });
   const request = useRef(0);
@@ -362,16 +384,9 @@ export default function AirNow({ onNavigate }) {
   return (
     <div className="airnow">
       <section className="an-hero" aria-labelledby="an-headline">
-        <header className="an-bar an-pad">
-          <a className="an-mark" href="/" onClick={e => go(e, 'overview')}>Des Moines Air</a>
-          <nav aria-label="Main">
-            <a href="/" aria-current="page" onClick={e => go(e, 'overview')}>Now</a>
-            <a href="#weeks" className="an-nav-anchor">Past two weeks</a>
-            <a href="/observations" onClick={e => go(e, 'review')}>Observations</a>
-            <a href="/developers" onClick={e => go(e, 'api')}>Developers</a>
-          </nav>
+        <SiteBar active="overview" onNavigate={onNavigate}>
           <p className="an-stamp">{latestAt ? `Latest reading ${readingStamp(latestAt, win.now)}` : state.loading ? 'Loading readings' : ''}</p>
-        </header>
+        </SiteBar>
         <div className="an-pad" id="an-headline">
           <p className="an-eyebrow">{heroState === 'ready' ? `${hero.pollutant.name}, ${hourText}` : 'Des Moines, Washington'}</p>
           <FittedHeadline text={headline} />

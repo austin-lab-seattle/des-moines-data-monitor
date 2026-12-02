@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useState, useEffect, useMemo, useRef } from 'react';
-import { AlertTriangle, ArrowRight, Check, Copy, Database, Download, KeyRound, Lock, Menu, Minus, Moon, Plus, RefreshCw, Search, Send, Sun, Wind, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, Copy, Download, KeyRound, Lock, Menu, Minus, Plus, RefreshCw, Search, Send, X } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, usePlotArea } from 'recharts';
 import { formatReadingValue } from './dataPresentation.js';
 import { fetchApiRead } from './apiFetch.js';
-import AirNow from './AirNow.jsx';
+import AirNow, { SiteBar } from './AirNow.jsx';
+import './ToolsV2.css';
 import { chartBucketMinutes, chartPlotPoints, chartUsesClockLabels, chartWindowParams, chartWindowTicks, changeChartZoom, defaultChartWindow } from './chartWindow.js';
 // Aircraft work has a separate local workspace and is not part of public navigation.
 const FlightsLive = import.meta.env.DEV ? lazy(() => import('./FlightsLive.jsx')) : null;
@@ -80,24 +81,16 @@ const recentColumnsFor = (instrumentId, columns) => {
   if (preferred.length) return preferred.slice(0, 5);
   return [];
 };
-const getInitialTheme = () => {
-  if (typeof window === 'undefined') return 'light';
-  const saved = window.localStorage.getItem('aq-dashboard-theme');
-  if (saved === 'light' || saved === 'dark') return saved;
-  return 'light';
-};
 
 export default function Dashboard() {
   const [activeView, setActiveView] = useState(isAircraftWorkspace ? 'aircraft' : window.location.pathname === '/developers' ? 'api' : window.location.pathname === '/observations' ? 'review' : 'overview');
-  const [theme, setTheme] = useState(getInitialTheme);
   const [chartBusy, setChartBusy] = useState(false);
   const [reviewRefreshKey, setReviewRefreshKey] = useState(0);
   const [reviewBusy, setReviewBusy] = useState(false);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    window.localStorage.setItem('aq-dashboard-theme', theme);
-  }, [theme]);
+    document.documentElement.dataset.theme = 'light';
+  }, []);
 
   const selectView = (view) => {
     setActiveView(view);
@@ -111,36 +104,15 @@ export default function Dashboard() {
   const refreshBusy = reviewBusy || chartBusy;
 
   return (
-    <div className={`app-shell ${theme === 'light' ? 'theme-light' : 'theme-dark'} ${activeView === 'api' ? 'api-shell' : ''}`}>
+    <div className={`app-shell theme-light tools-v2 ${activeView === 'api' ? 'api-shell' : ''}`}>
       <div className={activeView === 'api' ? 'api-portal-root' : 'site-frame'}>
-        {activeView !== 'api' && <header className="site-header">
-          <button className="site-brand" type="button" onClick={() => selectView('overview')} aria-label="Open the Now page">
-            <span className="brand-mark"><Wind size={22} /></span>
-            <span><strong>Des Moines Air</strong><small>Environmental monitor</small></span>
-          </button>
-
-          <nav className="site-nav" aria-label="Main navigation">
-            {[
-              { id: 'overview', label: 'Now' },
-              { id: 'review', label: 'Observations' },
-              { id: 'api', label: 'Developers' },
-            ].map(tab => (
-              <button key={tab.id} onClick={() => selectView(tab.id)} className={activeView === tab.id ? 'site-nav-active' : ''}>
-                {tab.label}
-              </button>
-            ))}
-          </nav>
-
-          <div className="site-actions">
-            <button className="icon-action" type="button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label={`Use ${theme === 'light' ? 'dark' : 'light'} theme`} title={`Use ${theme === 'light' ? 'dark' : 'light'} theme`}>
-              {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
-            </button>
-            {activeView === 'review' && <button className="refresh-action" type="button" onClick={() => setReviewRefreshKey(key => key + 1)} disabled={refreshBusy} aria-busy={refreshBusy}>
-              <RefreshCw size={17} className={refreshBusy ? 'refresh-spinner' : ''} aria-hidden="true" />
-              <span>{refreshBusy ? 'Refreshing' : 'Refresh'}</span>
+        <div className="an-masthead">
+          <SiteBar active={activeView} onNavigate={selectView}>
+            {activeView === 'review' && <button className="an-bar-action" type="button" onClick={() => setReviewRefreshKey(key => key + 1)} disabled={refreshBusy} aria-busy={refreshBusy}>
+              {refreshBusy ? 'Refreshing' : 'Refresh'}
             </button>}
-          </div>
-        </header>}
+          </SiteBar>
+        </div>
 
         {activeView === 'review' && <DataReview refreshKey={reviewRefreshKey} onBusy={setReviewBusy}
           chart={<TimeSeriesChart refreshKey={reviewRefreshKey} onBusy={setChartBusy} />} />}
@@ -150,11 +122,7 @@ export default function Dashboard() {
           </Suspense>
         )}
         {activeView === 'api' && (
-          <ApiSnippets
-            theme={theme}
-            onThemeChange={setTheme}
-            onOpenDashboard={() => selectView('overview')}
-          />
+          <ApiSnippets />
         )}
       </div>
     </div>
@@ -265,11 +233,8 @@ function DataReview({ refreshKey, onBusy, chart }) {
     <main className="dashboard-page review-page">
       <section className="location-heading compact-heading">
         <div>
-          <div className="location-label"><Database size={15} /> Recorded measurements</div>
-          <h1>Observation explorer</h1>
-          <p>Browse recent pollutant readings or explore a specific time window.</p>
+          <h1>Observations</h1>
         </div>
-        <div className="auth-banner auth-off"><Lock size={15} /> Public read-only view</div>
       </section>
 
       {chart}
@@ -690,7 +655,7 @@ function ApiAccessDialog({ onClose }) {
   );
 }
 
-function ApiSnippets({ theme, onThemeChange, onOpenDashboard }) {
+function ApiSnippets() {
   const [task, setTask] = useState('raw');
   const [lang, setLang] = useState('python');
   const [instrument, setInstrument] = useState('SMPS');
@@ -755,29 +720,6 @@ function ApiSnippets({ theme, onThemeChange, onOpenDashboard }) {
             <div>
               <div className="api-product-name">Des Moines Air Quality API</div>
               <div className="api-product-version">Developer portal <span>v1</span></div>
-            </div>
-          </div>
-          <div className="api-portal-actions">
-            <button className="api-dashboard-button" type="button" onClick={onOpenDashboard}>Data dashboard</button>
-            <div className="api-theme-switch" aria-label="Color theme">
-              <button
-                type="button"
-                className={theme === 'light' ? 'api-theme-option api-theme-option-active' : 'api-theme-option'}
-                onClick={() => onThemeChange('light')}
-                aria-pressed={theme === 'light'}
-                title="Use light theme"
-              >
-                <Sun size={15} /> <span>Light</span>
-              </button>
-              <button
-                type="button"
-                className={theme === 'dark' ? 'api-theme-option api-theme-option-active' : 'api-theme-option'}
-                onClick={() => onThemeChange('dark')}
-                aria-pressed={theme === 'dark'}
-                title="Use dark theme"
-              >
-                <Moon size={15} /> <span>Dark</span>
-              </button>
             </div>
           </div>
         </div>
@@ -1137,7 +1079,7 @@ function TimeSeriesChart({ refreshKey, onBusy }) {
   return (
     <section className="surface-card chart-card">
       <div className="section-heading chart-heading">
-        <div><span className="section-eyebrow">{shownBucket === 15 ? '15-minute averages' : 'Hourly averages'}</span><h2>Explore readings over time</h2></div>
+        <div><span className="section-eyebrow">{shownBucket === 15 ? '15-minute averages' : 'Hourly averages'}</span><h2>Chart any measurement</h2></div>
         <div className="section-actions">
           <button onClick={downloadCSV} disabled={!series.length || chartPending || Boolean(seriesError)} className="action-button action-secondary" title="Download the averages shown in the chart">
             <Download size={14} /> Chart CSV

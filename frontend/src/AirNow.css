@@ -7,13 +7,18 @@
 @font-face { font-family: 'Barlow Condensed'; src: url('./fonts/BarlowCondensed-600.woff2') format('woff2'); font-weight: 600; font-display: swap; }
 @font-face { font-family: 'Barlow Condensed'; src: url('./fonts/BarlowCondensed-700.woff2') format('woff2'); font-weight: 700; font-display: swap; }
 
-.airnow {
+.airnow, .an-masthead {
   --field: #A9D3F5; --ink: #0A1B36; --ink-2: #2C4466; --muted: #4A5A75; --deep: #1E3F99; --band: #CFE6F9;
   --warn: #A8480C; --warn-dark: #F5B946; --on-ink-muted: #B5BCC8;
   --cond: 'Barlow Condensed', system-ui, sans-serif; --text: 'Barlow', system-ui, sans-serif;
-  min-height: 100vh; background: #fff; color: var(--ink); font-family: var(--text); font-size: 18px; line-height: 26px;
+  color: var(--ink); font-family: var(--text); font-size: 18px; line-height: 26px;
   font-variant-numeric: tabular-nums; -webkit-text-size-adjust: 100%;
 }
+.airnow { min-height: 100vh; background: #fff; }
+.an-masthead { background: var(--field); }
+.an-masthead a { color: inherit; }
+.an-masthead :focus-visible { outline: 3px solid var(--deep); outline-offset: 3px; }
+.an-masthead p { margin: 0; }
 .airnow h1, .airnow h2, .airnow h3, .airnow p, .airnow dl, .airnow dd, .airnow figure { margin: 0; }
 .airnow a { color: inherit; text-underline-offset: 4px; text-decoration-thickness: 1px; }
 .airnow a:hover { text-decoration-thickness: 2px; }
@@ -29,7 +34,12 @@
 .an-bar nav a { color: var(--ink-2); text-decoration: none; }
 .an-bar nav a:hover { color: var(--ink); }
 .an-bar nav a[aria-current] { color: var(--ink); text-decoration: underline; text-decoration-thickness: 2px; }
-.an-stamp { justify-self: end; color: var(--ink-2); }
+.an-bar-end { justify-self: end; display: flex; align-items: baseline; gap: 24px; }
+.an-stamp { color: var(--ink-2); }
+.an-bar-action { all: unset; cursor: pointer; color: var(--ink); text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+.an-bar-action:hover { text-decoration-thickness: 2px; }
+.an-bar-action:focus-visible { outline: 3px solid var(--deep); outline-offset: 3px; }
+.an-bar-action:disabled { cursor: wait; color: var(--ink-2); text-decoration: none; }
 .an-eyebrow { margin-top: 48px; font-family: var(--cond); font-weight: 600; font-size: 24px; line-height: 30px; color: var(--ink-2); }
 .an-big { margin-top: 8px; font-family: var(--cond); font-weight: 700; font-size: 150px; line-height: .86; white-space: nowrap; }
 .an-big span { display: inline-block; letter-spacing: -.015em; }
