@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useState, useEffect, useMemo, useRef } from 'react';
-import { AlertTriangle, ArrowRight, Check, Clock, Copy, Database, Download, KeyRound, Lock, MapPin, Menu, Minus, Moon, Plus, RefreshCw, Search, Send, Sun, Table2, Wind, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, Copy, Download, KeyRound, Lock, Menu, Minus, Plus, RefreshCw, Search, Send, X } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, usePlotArea } from 'recharts';
-import { formatReadingValue, formatSummaryReadingValue, observationTime } from './dataPresentation.js';
-import { DASHBOARD_REFRESH_MS, startVisiblePolling } from './visiblePolling.js';
+import { formatReadingValue } from './dataPresentation.js';
 import { fetchApiRead } from './apiFetch.js';
+import AirNow, { SiteBar } from './AirNow.jsx';
+import './ToolsV2.css';
 import { chartBucketMinutes, chartPlotPoints, chartUsesClockLabels, chartWindowParams, chartWindowTicks, changeChartZoom, defaultChartWindow } from './chartWindow.js';
 // Aircraft work has a separate local workspace and is not part of public navigation.
 const FlightsLive = import.meta.env.DEV ? lazy(() => import('./FlightsLive.jsx')) : null;
@@ -80,236 +81,51 @@ const recentColumnsFor = (instrumentId, columns) => {
   if (preferred.length) return preferred.slice(0, 5);
   return [];
 };
-const getInitialTheme = () => {
-  if (typeof window === 'undefined') return 'light';
-  const saved = window.localStorage.getItem('aq-dashboard-theme');
-  if (saved === 'light' || saved === 'dark') return saved;
-  return 'light';
-};
 
 export default function Dashboard() {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState(null);
   const [activeView, setActiveView] = useState(isAircraftWorkspace ? 'aircraft' : window.location.pathname === '/developers' ? 'api' : window.location.pathname === '/observations' ? 'review' : 'overview');
-  const [theme, setTheme] = useState(getInitialTheme);
-  const [uploadRefreshKey, setUploadRefreshKey] = useState(0);
-  const [uploadBusy, setUploadBusy] = useState(false);
   const [chartBusy, setChartBusy] = useState(false);
   const [reviewRefreshKey, setReviewRefreshKey] = useState(0);
   const [reviewBusy, setReviewBusy] = useState(false);
-  const [checkedAt, setCheckedAt] = useState(() => Date.now());
-  const readingsRequestId = useRef(0);
-  const readingsController = useRef(null);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    window.localStorage.setItem('aq-dashboard-theme', theme);
-  }, [theme]);
+    document.documentElement.dataset.theme = 'light';
+  }, []);
 
   const selectView = (view) => {
     setActiveView(view);
     const path = view === 'aircraft' ? '/lab/aircraft' : view === 'api' ? '/developers' : view === 'review' ? '/observations' : '/';
     if (window.location.pathname !== path || window.location.hash) window.history.replaceState({}, '', path);
+    window.scrollTo(0, 0);
   };
 
-  const loadReadings = useCallback(async () => {
-    setRefreshing(true);
-    setCheckedAt(Date.now());
-    const requestId = ++readingsRequestId.current;
-    readingsController.current?.abort();
-    const controller = new AbortController();
-    readingsController.current = controller;
-    setData(previous => ({ instruments: INSTRUMENT_IDS.map(id => ({
-      ...previous?.instruments?.find(instrument => instrument.id === id),
-      id, ...PUBLIC_INSTRUMENTS[id], pending: true,
-    })) }));
-    const results = await Promise.allSettled(INSTRUMENT_IDS.map(async id => {
-      try {
-        const params = new URLSearchParams({ instrument: id, limit: '1', order: 'desc' });
-        const response = await fetchApi(`${API_PATHS.observations}?${params}`, { signal: controller.signal });
-        if (!response.ok && response.status !== 404) throw new Error(`API returned ${response.status}`);
-        const result = response.status === 404 ? null : await response.json();
-        if (result && (result.instrument_id !== id || !Array.isArray(result.rows))) {
-          throw new Error('The response does not match the requested instrument.');
-        }
-        const latest = result?.rows[0] || null;
-        if (requestId !== readingsRequestId.current) return;
-        const instrument = { id, ...PUBLIC_INSTRUMENTS[id], latest, pending: false };
-        setData(previous => ({ instruments: previous.instruments.map(item => item.id === id ? instrument : item) }));
-      } catch (err) {
-        if (requestId === readingsRequestId.current) {
-          setData(previous => ({ instruments: previous.instruments.map(item => item.id === id
-            ? { ...item, pending: false, unavailable: true } : item) }));
-        }
-        throw err;
-      }
-    }));
-    if (requestId !== readingsRequestId.current) return;
-    setError(results.some(result => result.status === 'rejected') ? 'Some readings could not be refreshed.' : null);
-    setLoading(false);
-    setRefreshing(false);
-  }, []);
+  if (activeView === 'overview') return <AirNow onNavigate={selectView} />;
 
-  const cancelReadings = useCallback(() => {
-    ++readingsRequestId.current;
-    readingsController.current?.abort();
-  }, []);
-
-  const handleRefresh = useCallback(() => {
-    setUploadRefreshKey(key => key + 1);
-    return loadReadings();
-  }, [loadReadings]);
-
-  useEffect(() => {
-    if (activeView !== 'overview') return;
-    const initial = setTimeout(loadReadings, 0);
-    const stopPolling = startVisiblePolling(handleRefresh, DASHBOARD_REFRESH_MS);
-    return () => {
-      clearTimeout(initial); stopPolling();
-      cancelReadings();
-    };
-  }, [activeView, loadReadings, cancelReadings, handleRefresh]);
-
-  const refreshBusy = activeView === 'review' ? reviewBusy : refreshing || uploadBusy || chartBusy;
-  const refreshActiveView = () => {
-    if (activeView === 'review') setReviewRefreshKey(key => key + 1);
-    else if (activeView === 'overview') handleRefresh();
-  };
-
-  const instruments = data?.instruments || INSTRUMENT_IDS.map(id => ({ id, ...PUBLIC_INSTRUMENTS[id] }));
-
-  const formatSeattleTime = (isoString) => {
-    if (!isoString) return "NO DATA";
-    return new Date(isoString).toLocaleString('en-US', {
-      timeZone: 'America/Los_Angeles',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: true
-    });
-  };
+  const refreshBusy = reviewBusy || chartBusy;
 
   return (
-    <div className={`app-shell ${theme === 'light' ? 'theme-light' : 'theme-dark'} ${activeView === 'api' ? 'api-shell' : ''}`}>
+    <div className={`app-shell theme-light tools-v2 ${activeView === 'api' ? 'api-shell' : ''}`}>
       <div className={activeView === 'api' ? 'api-portal-root' : 'site-frame'}>
-        {activeView !== 'api' && <header className="site-header">
-          <button className="site-brand" type="button" onClick={() => selectView('overview')} aria-label="Open overview">
-            <span className="brand-mark"><Wind size={22} /></span>
-            <span><strong>Des Moines Air</strong><small>Environmental monitor</small></span>
-          </button>
-
-          <nav className="site-nav" aria-label="Main navigation">
-            {[
-              { id: 'overview', label: 'Conditions' },
-              { id: 'review', label: 'Observations' },
-              { id: 'api', label: 'Developers' },
-            ].map(tab => (
-              <button key={tab.id} onClick={() => selectView(tab.id)} className={activeView === tab.id ? 'site-nav-active' : ''}>
-                {tab.label}
-              </button>
-            ))}
-          </nav>
-
-          <div className="site-actions">
-            <button className="icon-action" type="button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label={`Use ${theme === 'light' ? 'dark' : 'light'} theme`} title={`Use ${theme === 'light' ? 'dark' : 'light'} theme`}>
-              {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
-            </button>
-            {['overview', 'review'].includes(activeView) && <button className="refresh-action" type="button" onClick={refreshActiveView} disabled={refreshBusy} aria-busy={refreshBusy}>
-              <RefreshCw size={17} className={refreshBusy ? 'refresh-spinner' : ''} aria-hidden="true" />
-              <span>{refreshBusy ? 'Refreshing' : 'Refresh'}</span>
+        <div className="an-masthead">
+          <SiteBar active={activeView} onNavigate={selectView}>
+            {activeView === 'review' && <button className="an-bar-action" type="button" onClick={() => setReviewRefreshKey(key => key + 1)} disabled={refreshBusy} aria-busy={refreshBusy}>
+              {refreshBusy ? 'Refreshing' : 'Refresh'}
             </button>}
-          </div>
-        </header>}
+          </SiteBar>
+        </div>
 
-        {loading && activeView === 'overview' && (
-          <div className="dashboard-api-notice dashboard-loading-notice" role="status">
-            Loading the latest air-quality readings…
-          </div>
-        )}
-
-        {!loading && error && activeView === 'overview' && (
-          <div className="dashboard-api-notice" role="status">
-            Some readings could not be refreshed. Check the time shown beside each reading.
-          </div>
-        )}
-
-        {activeView === 'overview' && (
-          <Overview
-            instruments={instruments}
-            formatSeattleTime={formatSeattleTime}
-            loading={loading}
-            uploadRefreshKey={uploadRefreshKey}
-            onUploadBusy={setUploadBusy}
-            onChartBusy={setChartBusy}
-            checkedAt={checkedAt}
-          />
-        )}
-        {activeView === 'review' && <DataReview refreshKey={reviewRefreshKey} onBusy={setReviewBusy} />}
+        {activeView === 'review' && <DataReview refreshKey={reviewRefreshKey} onBusy={setReviewBusy}
+          chart={<TimeSeriesChart refreshKey={reviewRefreshKey} onBusy={setChartBusy} />} />}
         {activeView === 'aircraft' && FlightsLive && (
           <Suspense fallback={<div className="loading-screen">Loading aircraft workspace…</div>}>
             <FlightsLive />
           </Suspense>
         )}
         {activeView === 'api' && (
-          <ApiSnippets
-            theme={theme}
-            onThemeChange={setTheme}
-            onOpenDashboard={() => selectView('overview')}
-          />
+          <ApiSnippets />
         )}
       </div>
     </div>
-  );
-}
-
-function LatestUploadWidget({ formatSeattleTime, refreshKey, onBusy }) {
-  const [upload, setUpload] = useState({ loading: true });
-  useEffect(() => {
-    const controller = new AbortController();
-    const load = async () => {
-      onBusy(true);
-      setUpload(previous => ({ ...previous, loading: true }));
-      try {
-        const response = await fetchApi(`${API_PATHS.summary}?view=latest-upload`, { signal: controller.signal });
-        const result = await response.json();
-        if (!response.ok) throw new Error('Upload information unavailable');
-        if (!Object.hasOwn(result, 'uploaded_at') || !Object.hasOwn(result, 'instrument_id')) throw new Error('Missing upload information');
-        if (result.uploaded_at || result.instrument_id) {
-          if (!INSTRUMENT_IDS.includes(result.instrument_id) || !/(Z|[+-]\d{2}:?\d{2})$/i.test(result.uploaded_at || '') || !Number.isFinite(Date.parse(result.uploaded_at))) {
-            throw new Error('Invalid upload information');
-          }
-        }
-        if (!controller.signal.aborted) setUpload({ ...result, loading: false, error: false });
-      } catch {
-        if (!controller.signal.aborted) setUpload(previous => ({ ...previous, loading: false, error: true }));
-      } finally {
-        if (!controller.signal.aborted) onBusy(false);
-      }
-    };
-    const initial = setTimeout(load, 0);
-    return () => { controller.abort(); clearTimeout(initial); onBusy(false); };
-  }, [refreshKey, onBusy]);
-
-  return (
-    <aside className="latest-upload-widget" aria-label="Latest upload">
-      {upload.loading ? <RefreshCw size={23} className="refresh-spinner" aria-label="Refreshing upload information" /> : <Clock size={23} aria-hidden="true" />}
-      <div>
-        <span className="upload-widget-label">{upload.error && upload.uploaded_at ? 'Last confirmed upload' : 'Latest upload'}</span>
-        {upload.uploaded_at ? <time dateTime={upload.uploaded_at}>{formatSeattleTime(upload.uploaded_at)}</time>
-          : <strong>{upload.loading ? 'Checking uploads…' : upload.error ? 'Temporarily unavailable' : 'No uploads yet'}</strong>}
-        {upload.instrument_id && <span className="upload-widget-instrument" title={upload.instrument_id}>{INSTRUMENT_NAMES[upload.instrument_id]}</span>}
-        {(Number.isInteger(upload.upload_rows) && upload.upload_rows >= 0 || Number.isFinite(upload.upload_bytes) && upload.upload_bytes >= 0) && <div className="upload-batch-stats" aria-label="Latest uploaded batch statistics">
-          {Number.isInteger(upload.upload_rows) && upload.upload_rows >= 0 && <span>{upload.upload_rows.toLocaleString()} rows</span>}
-          {Number.isFinite(upload.upload_bytes) && upload.upload_bytes >= 0 && <span>{formatUploadBytes(upload.upload_bytes)}</span>}
-          <small>Latest batch</small>
-        </div>}
-        <small>{upload.error ? 'Could not refresh upload information' : 'Pacific time'}</small>
-      </div>
-    </aside>
   );
 }
 
@@ -319,219 +135,7 @@ function formatUploadBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function SkyDecoration() {
-  const [weather, setWeather] = useState(null);
-  const [fallbackDay, setFallbackDay] = useState(() => {
-    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
-    return hour >= 7 && hour < 19;
-  });
-  useEffect(() => {
-    const controller = new AbortController();
-    const load = async () => {
-      const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
-      setFallbackDay(hour >= 7 && hour < 19);
-      try {
-        const response = await fetchApi(`${API_PATHS.summary}?view=weather`, { signal: controller.signal });
-        const result = await response.json();
-        if (!controller.signal.aborted) setWeather(response.ok && typeof result.weather?.is_day === 'boolean' && Number.isFinite(result.weather?.cloud_cover) && result.weather.cloud_cover >= 0 && result.weather.cloud_cover <= 100 ? result.weather : null);
-      } catch {
-        if (!controller.signal.aborted) setWeather(null);
-      }
-    };
-    const initial = setTimeout(load, 0);
-    const stopPolling = startVisiblePolling(load, 1800000);
-    return () => { controller.abort(); clearTimeout(initial); stopPolling(); };
-  }, []);
-  const day = weather?.is_day ?? fallbackDay;
-  const clouds = weather ? weather.cloud_cover >= 65 ? 4 : weather.cloud_cover >= 25 ? 2 : 1 : day ? 2 : 0;
-  return <>
-    <div className={`sky-decoration ${day ? 'sky-day' : 'sky-night'}`} aria-hidden="true">
-      {!day && Array.from({ length: 16 }, (_, index) => <i className="sky-star" key={`star-${index}`} style={{ left: `${4 + (index * 37) % 92}%`, top: `${9 + (index * 23) % 75}%`, animationDelay: `${index * -.7}s` }} />)}
-      {Array.from({ length: clouds }, (_, index) => <i className="sky-cloud" key={`cloud-${index}`} style={{ top: `${13 + index * 20}%`, animationDelay: `${index * -19}s`, animationDuration: `${85 + index * 14}s` }} />)}
-    </div>
-    <span className="sky-attribution">Decorative sky · {weather ? <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Weather by Open-Meteo</a> : 'Pacific-time fallback'}</span>
-  </>;
-}
-
-function Overview({ instruments, formatSeattleTime, loading, uploadRefreshKey, onUploadBusy, onChartBusy, checkedAt }) {
-  const [recentInstrument, setRecentInstrument] = useState(null);
-
-  return (
-    <main className="dashboard-page">
-      <section className="location-heading conditions-hero">
-        <SkyDecoration />
-        <div>
-          <div className="location-label"><MapPin size={15} /> Des Moines, Washington</div>
-          <h1>Air monitoring conditions</h1>
-          <p>Explore recent pollutant measurements near Sea-Tac Airport.</p>
-        </div>
-        <LatestUploadWidget formatSeattleTime={formatSeattleTime} refreshKey={uploadRefreshKey} onBusy={onUploadBusy} />
-      </section>
-
-      <section className="latest-conditions" aria-labelledby="latest-conditions-title">
-        <h2 id="latest-conditions-title">Latest readings</h2>
-        <p className="latest-conditions-copy">Select a pollutant to see recent values. Reading times are shown in Pacific time.</p>
-        <div className="pollutant-grid">
-            {instruments.map(instrument => {
-              const value = instrument.latest?.values?.[instrument.column];
-              const formattedValue = formatSummaryReadingValue(value, instrument.id);
-              const stamp = observationTime(instrument.latest);
-              const oldReading = Boolean(stamp && Number.isFinite(Date.parse(stamp)) && checkedAt - Date.parse(stamp) > 60 * 60 * 1000);
-              const cardLoading = !instrument.latest && (instrument.pending ?? loading);
-              return (
-                <button key={instrument.id} type="button" className="pollutant-card"
-                  onClick={() => setRecentInstrument(instrument)}
-                  aria-label={`View latest readings from ${instrument.name}`}>
-                  <span className="pollutant-name">{instrument.name}</span>
-                  <span className="pollutant-detail">{instrument.detail}</span>
-                  <span className="pollutant-instrument">{INSTRUMENT_NAMES[instrument.id]}</span>
-                  <span className="pollutant-instrument-id">{instrument.id}</span>
-                  <strong className="pollutant-value">{cardLoading ? '…' : formattedValue}
-                    {instrument.pending && <RefreshCw size={14} className="refresh-spinner reading-refresh" aria-label={`Refreshing ${instrument.name}`} />}
-                  </strong>
-                  <span className="pollutant-unit">{instrument.unit || (value == null ? 'Reading unavailable' : instrument.column)}</span>
-                  <span className={`pollutant-time ${oldReading ? 'pollutant-time-old' : ''}`}>
-                    {cardLoading ? 'Loading…' : instrument.latest
-                      ? `${formattedValue === 'N/A' ? oldReading ? 'Older record: ' : 'Latest record: ' : oldReading ? 'Older reading: ' : ''}${formatSeattleTime(stamp || instrument.latest.timestamp)}`
-                      : instrument.unavailable ? 'Temporarily unavailable' : 'No reading available'}
-                  </span>
-                  {instrument.unavailable && instrument.latest && <span className="pollutant-refresh-error" role="status">Refresh failed. Showing the previous reading.</span>}
-                  <span className="pollutant-open"><Table2 size={14} /> Recent values</span>
-                </button>
-              );
-            })}
-        </div>
-      </section>
-
-      <TimeSeriesChart refreshKey={uploadRefreshKey} onBusy={onChartBusy} />
-
-      {recentInstrument && (
-        <LatestReadingsDialog
-          instrument={recentInstrument}
-          formatSeattleTime={formatSeattleTime}
-          onClose={() => setRecentInstrument(null)}
-        />
-      )}
-    </main>
-  );
-}
-
-function LatestReadingsDialog({ instrument, formatSeattleTime, onClose }) {
-  const [columns, setColumns] = useState([]);
-  const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const closeButtonRef = useRef(null);
-  const displayColumns = recentColumnsFor(instrument.id, columns);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const load = async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const params = new URLSearchParams({
-          instrument: instrument.id,
-          limit: '8',
-          order: 'desc',
-        });
-        const response = await fetchApi(`${API_PATHS.observations}?${params.toString()}`, {
-          signal: controller.signal,
-        });
-        const result = await response.json();
-        if (!response.ok) {
-          if (response.status === 404) throw new Error('No readings are available for this pollutant yet.');
-          throw new Error(result.error || `API returned ${response.status}`);
-        }
-        setColumns(result.columns || []);
-        setRows(result.rows || []);
-      } catch (err) {
-        if (err.name !== 'AbortError') setError(err.message || 'Could not load recent readings.');
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    };
-    load();
-    closeButtonRef.current?.focus();
-    return () => controller.abort();
-  }, [instrument.id]);
-
-  useEffect(() => {
-    const handleKeyDown = event => {
-      if (event.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
-
-  return (
-    <div className="readings-dialog-backdrop" role="presentation" onMouseDown={onClose}>
-      <section
-        className={`readings-dialog ${displayColumns.length > 2 ? 'readings-dialog-wide' : ''}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="readings-dialog-title"
-        onMouseDown={event => event.stopPropagation()}
-      >
-        <div className="readings-dialog-header">
-          <div>
-            <span className="section-eyebrow">Recent readings</span>
-            <h2 id="readings-dialog-title">{instrument.name}</h2>
-            <p>{INSTRUMENT_NAMES[instrument.id]} · {instrument.id}</p>
-            <p>Individual readings · Newest first · Pacific time</p>
-          </div>
-          <button ref={closeButtonRef} type="button" onClick={onClose} aria-label="Close recent readings">
-            <X size={19} />
-          </button>
-        </div>
-
-        {loading && (
-          <div className="readings-dialog-state" role="status">
-            <RefreshCw size={18} className="animate-spin" /> Loading recent readings…
-          </div>
-        )}
-        {!loading && error && (
-          <div className="readings-dialog-state readings-dialog-error" role="alert">
-            <AlertTriangle size={18} /> {error}
-          </div>
-        )}
-        {!loading && !error && !rows.length && (
-          <div className="readings-dialog-state">No recent readings are available.</div>
-        )}
-        {!loading && !error && rows.length > 0 && (
-          <div className="readings-table-scroll">
-            <table className="readings-table">
-              <thead>
-                <tr>
-                  <th>Recorded (Pacific time)</th>
-                  {displayColumns.map(column => (
-                    <th key={column}>{RECENT_READING_LABELS[column] || formatScienceLabel(column)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map(row => (
-                  <tr key={row.row_key}>
-                    <td className="readings-time">{formatSeattleTime(observationTime(row))}</td>
-                    {displayColumns.map(column => (
-                      <td key={column}>{formatReadingValue(row.values?.[column], column)}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <div className="readings-dialog-footer">
-          <span>Latest 8 available readings · Not hourly averages</span>
-          <button type="button" onClick={onClose}>Close</button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function DataReview({ refreshKey, onBusy }) {
+function DataReview({ refreshKey, onBusy, chart }) {
   const [instrument, setInstrument] = useState('NO2-CAPS');
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
@@ -629,12 +233,11 @@ function DataReview({ refreshKey, onBusy }) {
     <main className="dashboard-page review-page">
       <section className="location-heading compact-heading">
         <div>
-          <div className="location-label"><Database size={15} /> Recorded measurements</div>
-          <h1>Observation explorer</h1>
-          <p>Browse recent pollutant readings or explore a specific time window.</p>
+          <h1>Observations</h1>
         </div>
-        <div className="auth-banner auth-off"><Lock size={15} /> Public read-only view</div>
       </section>
+
+      {chart}
 
       <section className="surface-card filter-card">
         <div className="filter-grid">
@@ -1052,7 +655,7 @@ function ApiAccessDialog({ onClose }) {
   );
 }
 
-function ApiSnippets({ theme, onThemeChange, onOpenDashboard }) {
+function ApiSnippets() {
   const [task, setTask] = useState('raw');
   const [lang, setLang] = useState('python');
   const [instrument, setInstrument] = useState('SMPS');
@@ -1117,29 +720,6 @@ function ApiSnippets({ theme, onThemeChange, onOpenDashboard }) {
             <div>
               <div className="api-product-name">Des Moines Air Quality API</div>
               <div className="api-product-version">Developer portal <span>v1</span></div>
-            </div>
-          </div>
-          <div className="api-portal-actions">
-            <button className="api-dashboard-button" type="button" onClick={onOpenDashboard}>Data dashboard</button>
-            <div className="api-theme-switch" aria-label="Color theme">
-              <button
-                type="button"
-                className={theme === 'light' ? 'api-theme-option api-theme-option-active' : 'api-theme-option'}
-                onClick={() => onThemeChange('light')}
-                aria-pressed={theme === 'light'}
-                title="Use light theme"
-              >
-                <Sun size={15} /> <span>Light</span>
-              </button>
-              <button
-                type="button"
-                className={theme === 'dark' ? 'api-theme-option api-theme-option-active' : 'api-theme-option'}
-                onClick={() => onThemeChange('dark')}
-                aria-pressed={theme === 'dark'}
-                title="Use dark theme"
-              >
-                <Moon size={15} /> <span>Dark</span>
-              </button>
             </div>
           </div>
         </div>
@@ -1499,7 +1079,7 @@ function TimeSeriesChart({ refreshKey, onBusy }) {
   return (
     <section className="surface-card chart-card">
       <div className="section-heading chart-heading">
-        <div><span className="section-eyebrow">{shownBucket === 15 ? '15-minute averages' : 'Hourly averages'}</span><h2>Explore readings over time</h2></div>
+        <div><span className="section-eyebrow">{shownBucket === 15 ? '15-minute averages' : 'Hourly averages'}</span><h2>Chart any measurement</h2></div>
         <div className="section-actions">
           <button onClick={downloadCSV} disabled={!series.length || chartPending || Boolean(seriesError)} className="action-button action-secondary" title="Download the averages shown in the chart">
             <Download size={14} /> Chart CSV

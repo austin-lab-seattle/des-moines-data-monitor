@@ -64,27 +64,6 @@ async function mockApi(page, { missingBlackCarbon = false, no2Error = false, upl
   return errors;
 }
 
-test('Conditions shows pollutant readings and hides internal counters and aircraft', async ({ page }) => {
-  const errors = await mockApi(page);
-  const requests = [];
-  page.on('request', request => requests.push(request.url()));
-  await page.goto('/');
-  for (const [id, instrument] of Object.entries(instruments)) {
-    await expect(page.getByRole('button', { name: `View latest readings from ${instrument.name}` }))
-      .toContainText(Number(instrument.value).toLocaleString('en-US', { maximumFractionDigits: ['NO2-CAPS', 'SMPS'].includes(id) ? 0 : 2 }));
-  }
-  for (const id of Object.keys(instruments)) {
-    await expect(page.locator('.pollutant-instrument-id', { hasText: id })).toBeVisible();
-  }
-  await expect(page.getByRole('navigation')).not.toContainText('Aircraft');
-  await expect(page.locator('main')).not.toContainText(/Raw rows|Cleaned rows|Clean observations|Latest source|completed upload/);
-  expect(requests.some(value => {
-    const url = new URL(value);
-    return url.pathname.endsWith('/summary') && !['latest-upload', 'weather'].includes(url.searchParams.get('view')) || url.pathname.endsWith('/flights');
-  })).toBe(false);
-  expect(errors).toEqual([]);
-});
-
 test('chart defaults to 14 days and zoom requests 15-minute aggregates before resetting', async ({ page }) => {
   const requests = [];
   await page.clock.install({ time: new Date('2026-11-15T21:35:00Z') });
@@ -93,7 +72,7 @@ test('chart defaults to 14 days and zoom requests 15-minute aggregates before re
     requests.push(new URL(route.request().url()).searchParams);
     return route.fallback();
   });
-  await page.goto('/');
+  await page.goto('/observations');
   await expect(page.getByText('Last 14 days', { exact: true })).toBeVisible();
   expect(Date.parse(requests[0].get('end')) + 1 - Date.parse(requests[0].get('start'))).toBe(14 * 86400000);
   await page.getByRole('button', { name: 'Zoom in' }).click();
@@ -128,7 +107,7 @@ test('chart zoom stays under the pointer, keeps gaps, and exports only real aver
     return route.fallback();
   });
 
-  await page.goto('/');
+  await page.goto('/observations');
   const zoomOut = page.getByRole('button', { name: 'Zoom out' });
   const zoomIn = page.getByRole('button', { name: 'Zoom in' });
   const chartCsv = page.getByRole('button', { name: 'Chart CSV', exact: true });
@@ -212,7 +191,7 @@ test('time labels change from 30 to 15 minutes and back without changing average
     return route.fallback();
   });
 
-  await page.goto('/');
+  await page.goto('/observations');
   const plot = page.locator('.chart-plot');
   const axis = plot.locator('.recharts-cartesian-axis-tick-value').filter({ hasText: /^\d{2}:\d{2}$/ });
   const plus = page.getByRole('button', { name: 'Zoom in', exact: true });
@@ -255,100 +234,9 @@ test('time labels change from 30 to 15 minutes and back without changing average
   expect(requests.slice(2).every(query => query.get('bucket_minutes') === '15')).toBe(true);
 });
 
-test('each pollutant opens eight labeled readings in Conditions', async ({ page }) => {
-  const errors = await mockApi(page);
-  await page.goto('/');
-  for (const instrument of Object.values(instruments)) {
-    await page.getByRole('button', { name: `View latest readings from ${instrument.name}` }).click();
-    const dialog = page.getByRole('dialog', { name: instrument.name });
-    await expect(dialog.locator('tbody tr')).toHaveCount(8);
-    await expect(dialog.getByRole('columnheader', { name: 'Recorded (Pacific time)' })).toBeVisible();
-    await expect(dialog).not.toContainText('HHMMSS');
-    await expect(dialog.locator('tbody tr').first()).toContainText('12:06:59 AM');
-    await expect(dialog).toContainText(Object.keys(instruments).find(id => instruments[id] === instrument));
-    await page.keyboard.press('Escape');
-    await expect(dialog).not.toBeVisible();
-    expect(new URL(page.url()).pathname).toBe('/');
-  }
-  expect(errors).toEqual([]);
-});
-
-test('latest cards use instrument display precision while recent readings keep source precision', async ({ page }) => {
-  const cases = {
-    'CO2-LICOR': { raw: '4.23256e2', display: '423.26' },
-    'NEPH-PM25': { raw: '3.615586', display: '3.62' },
-    'NO2-CAPS': { raw: '2.141', display: '2' },
-    SMPS: { raw: '4.54308e+3', display: '4,543' },
-  };
-  const errors = await mockApi(page, { missingBlackCarbon: true,
-    readingValues: Object.fromEntries(Object.entries(cases).map(([id, value]) => [id, value.raw])),
-  });
-  await page.goto('/');
-  await expect(page.getByRole('button', { name: 'View latest readings from Black carbon' }).locator('.pollutant-value')).toHaveText('N/A');
-  for (const [id, value] of Object.entries(cases)) {
-    const card = page.getByRole('button', { name: `View latest readings from ${instruments[id].name}` });
-    await expect(card.locator('.pollutant-value')).toHaveText(value.display);
-    await card.click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.locator('tbody tr').first().locator('td').nth(1)).toHaveText(value.raw);
-    await page.keyboard.press('Escape');
-  }
-  for (const theme of ['light', 'dark']) {
-    if (theme === 'dark') await page.getByRole('button', { name: 'Use dark theme' }).click();
-    for (const width of [1280, 390]) {
-      await page.setViewportSize({ width, height: 900 });
-      expect(await page.locator('.pollutant-value').evaluateAll(elements => elements.every(element => element.scrollWidth <= element.clientWidth))).toBe(true);
-    }
-  }
-  expect(errors).toEqual([]);
-});
-
-test('a delayed instrument does not hold back the other latest cards', async ({ page }) => {
-  let release;
-  const waiting = new Promise(resolve => { release = resolve; });
-  await mockApi(page, { readingWait: { SMPS: waiting } });
-  await page.goto('/');
-  await expect(page.getByRole('button', { name: 'View latest readings from Nitrogen dioxide' }).locator('.pollutant-value')).toHaveText('10');
-  await expect(page.getByRole('button', { name: 'View latest readings from Carbon dioxide' }).locator('.pollutant-value')).toHaveText('420');
-  await expect(page.getByRole('button', { name: 'View latest readings from Particle number' }).locator('.pollutant-value')).toHaveText('…');
-  release();
-  await expect(page.getByRole('button', { name: 'View latest readings from Particle number' }).locator('.pollutant-value')).toHaveText('5,497');
-});
-
-test('instrument labels stay readable in both themes and at mobile width', async ({ page }) => {
-  await mockApi(page);
-  await page.goto('/');
-  for (const theme of ['light', 'dark']) {
-    if (theme === 'dark') await page.getByRole('button', { name: 'Use dark theme' }).click();
-    for (const width of [1280, 390]) {
-      await page.setViewportSize({ width, height: 900 });
-      const labels = await page.locator('.pollutant-instrument').evaluateAll(elements => elements.map(element => {
-        const style = getComputedStyle(element);
-        return { size: parseFloat(style.fontSize), weight: Number(style.fontWeight), color: style.color,
-          cardColor: getComputedStyle(element.closest('.pollutant-card')).color,
-          fits: element.scrollWidth <= element.clientWidth };
-      }));
-      expect(labels).toHaveLength(5);
-      for (const label of labels) {
-        expect(label.size).toBeGreaterThanOrEqual(14);
-        expect(label.weight).toBeGreaterThanOrEqual(700);
-        expect(label.color).toBe(label.cardColor);
-        expect(label.fits).toBe(true);
-      }
-      for (const id of Object.keys(instruments)) {
-        const label = page.locator('.pollutant-instrument-id', { hasText: id });
-        await expect(label).toBeVisible();
-        expect(await label.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(12);
-      }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    }
-    await page.setViewportSize({ width: 1280, height: 900 });
-  }
-});
-
 test('NO2 aggregation selects concentration and hides the clock field', async ({ page }) => {
   const errors = await mockApi(page);
-  await page.goto('/');
+  await page.goto('/observations');
   await page.locator('.chart-controls select').nth(0).selectOption('NO2-CAPS');
   const selector = page.locator('.chart-controls select').nth(1);
   await expect(selector).toHaveValue('Concentration');
@@ -356,42 +244,9 @@ test('NO2 aggregation selects concentration and hides the clock field', async ({
   expect(errors).toEqual([]);
 });
 
-test('recent values use individual Silver observations, not hourly chart aggregates', async ({ page }) => {
-  const errors = await mockApi(page);
-  await Promise.all([
-    page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/timeseries')),
-    page.goto('/'),
-  ]);
-  const requests = [];
-  page.on('request', request => requests.push(new URL(request.url())));
-  await page.getByRole('button', { name: 'View latest readings from Nitrogen dioxide' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Nitrogen dioxide' });
-  await expect(dialog.locator('tbody tr')).toHaveCount(8);
-  await expect(dialog.locator('tbody tr').first().locator('td').nth(1)).toHaveText('10.255');
-  await expect(dialog).toContainText('Not hourly averages');
-  await expect(dialog.locator('tbody')).not.toContainText('9,000');
-  const observation = requests.find(url => url.pathname.endsWith('/observations'));
-  expect(observation?.searchParams.get('instrument')).toBe('NO2-CAPS');
-  expect(observation?.searchParams.get('limit')).toBe('8');
-  expect(observation?.searchParams.get('order')).toBe('desc');
-  expect(requests.some(url => url.pathname.endsWith('/timeseries'))).toBe(false);
-  expect(errors).toEqual([]);
-});
-
-test('unavailable instruments do not blank the public page', async ({ page }) => {
-  const errors = await mockApi(page, { missingBlackCarbon: true, no2Error: true });
-  await page.goto('/');
-  await expect(page.getByRole('button', { name: 'View latest readings from Carbon dioxide' })).toContainText('420');
-  await expect(page.getByRole('button', { name: 'View latest readings from Black carbon' })).toContainText('No reading available');
-  await expect(page.getByRole('button', { name: 'View latest readings from Nitrogen dioxide' })).toContainText('Temporarily unavailable');
-  await page.getByRole('button', { name: 'View latest readings from Black carbon' }).click();
-  await expect(page.getByRole('dialog')).toContainText('No readings are available');
-  expect(errors).toEqual([]);
-});
-
 test('secondary aggregation choices survive the public dashboard cleanup', async ({ page }) => {
   const errors = await mockApi(page);
-  await page.goto('/');
+  await page.goto('/observations');
   for (const id of ['CO2-LICOR', 'NEPH-PM25', 'SMPS']) {
     await page.locator('.chart-controls select').nth(0).selectOption(id);
     const selector = page.locator('.chart-controls select').nth(1);
@@ -406,17 +261,6 @@ test('secondary aggregation choices survive the public dashboard cleanup', async
   expect(errors).toEqual([]);
 });
 
-test('production aircraft URLs do not expose the experimental map', async ({ page }) => {
-  const errors = await mockApi(page);
-  for (const path of ['/aircraft', '/lab/aircraft']) {
-    await page.goto(path);
-    await expect(page.getByRole('heading', { name: 'Air monitoring conditions' })).toBeVisible();
-    await expect(page.getByRole('navigation')).not.toContainText('Aircraft');
-    await expect(page.locator('.flights-map')).toHaveCount(0);
-  }
-  expect(errors).toEqual([]);
-});
-
 test('public API rewrites use canonical endpoints instead of retired aliases', async () => {
   const config = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
   const rewrites = config.rewrites.filter(rule => rule.source.startsWith('/air-quality/'));
@@ -426,48 +270,6 @@ test('public API rewrites use canonical endpoints instead of retired aliases', a
     expect(target.protocol).toBe('https:');
     expect(target.pathname).toBe(rule.source);
   }
-});
-
-test('mobile Conditions keeps instrument names and popup within the screen', async ({ page }) => {
-  const errors = await mockApi(page);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await expect(page.getByRole('complementary', { name: 'Latest upload' })).toContainText('12:10:00 AM');
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-  expect(overflow).toBe(false);
-  await expect(page.locator('.pollutant-instrument-id', { hasText: 'NO2-CAPS' })).toBeVisible();
-  await page.getByRole('button', { name: 'View latest readings from Nitrogen dioxide' }).click();
-  await expect(page.getByRole('dialog').locator('tbody tr')).toHaveCount(8);
-  const width = await page.getByRole('dialog').evaluate(element => element.getBoundingClientRect().width);
-  expect(width).toBeLessThanOrEqual(390);
-  expect(errors).toEqual([]);
-});
-
-test('blue Conditions hero shows real upload time separately from reading time in both themes', async ({ page }) => {
-  await mockApi(page);
-  await page.goto('/');
-  const widget = page.getByRole('complementary', { name: 'Latest upload' });
-  await expect(widget.locator('time')).toHaveAttribute('datetime', '2026-10-07T07:10:00+00:00');
-  await expect(widget).toContainText('12:10:00 AM');
-  await expect(widget.locator('.upload-widget-instrument')).toHaveText('NO₂ CAPS');
-  await expect(widget.locator('.upload-widget-instrument')).toHaveAttribute('title', 'NO2-CAPS');
-  await expect(widget).toContainText('128 rows');
-  await expect(widget).toContainText('2.0 KB');
-  await expect(widget).not.toContainText('12:06:59 AM');
-  const background = () => page.locator('.conditions-hero').evaluate(element => getComputedStyle(element).backgroundImage);
-  expect(await background()).toContain('linear-gradient');
-  await page.getByRole('button', { name: 'Use dark theme' }).click();
-  expect(await background()).toContain('linear-gradient');
-  await expect(widget).toContainText('12:10:00 AM');
-});
-
-test('failed upload metadata does not replace instrument readings or invent an upload', async ({ page }) => {
-  await mockApi(page, { uploadError: true });
-  await page.goto('/');
-  const widget = page.getByRole('complementary', { name: 'Latest upload' });
-  await expect(widget).toContainText('Temporarily unavailable');
-  await expect(widget.locator('time')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'View latest readings from Carbon dioxide' })).toContainText('420');
 });
 
 test('Observations pagination uses a forward arrow and the applied filters', async ({ page }) => {
@@ -484,7 +286,7 @@ test('Observations pagination uses a forward arrow and the applied filters', asy
     } });
   });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Observations', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Observations', exact: true }).click();
   const nextPage = page.getByRole('button', { name: 'Next Page', exact: true });
   await expect(nextPage).toBeVisible();
   await expect(nextPage.locator('.lucide-arrow-right')).toHaveCount(1);
@@ -508,7 +310,7 @@ test('changing the Observations instrument clears old rows before the next respo
     return route.fallback();
   });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Observations', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Observations', exact: true }).click();
   await expect(page.locator('.review-table tbody')).toContainText('10.255');
   await page.locator('.filter-card select').selectOption('CO2-LICOR');
   await expect(page.locator('.review-table tbody')).not.toContainText('10.255');
@@ -521,7 +323,8 @@ test('Observations refresh only checks the active query and keeps rows visible',
   let finishRefresh;
   const pendingRefresh = new Promise(resolve => { finishRefresh = resolve; });
   await mockApi(page);
-  await page.route('**/air-quality/**', async route => {
+  // The page also holds the custom chart, which refreshes with it; this test follows the observation rows.
+  await page.route('**/air-quality/v1/observations?**', async route => {
     requests.push(new URL(route.request().url()));
     if (requests.length === 2) await pendingRefresh;
     return route.fallback();
@@ -565,24 +368,6 @@ test('Observation date filters persist and reach the API with exact UTC boundari
   expect(query.get('cursor')).toBe('0');
 });
 
-test('decorative sky follows regional weather and respects reduced motion', async ({ page }) => {
-  await mockApi(page, { siteWeather: { is_day: true, cloud_cover: 70 } });
-  await page.goto('/');
-  await expect(page.locator('.sky-day .sky-cloud')).toHaveCount(4);
-  await expect(page.locator('.sky-star')).toHaveCount(0);
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  const animation = await page.locator('.sky-cloud').first().evaluate(element => getComputedStyle(element).animationName);
-  expect(animation).toBe('none');
-});
-
-test('night sky has subtle stars with no alteration of instrument values', async ({ page }) => {
-  await mockApi(page, { siteWeather: { is_day: false, cloud_cover: 0 } });
-  await page.goto('/');
-  await expect(page.locator('.sky-night .sky-star')).toHaveCount(16);
-  await expect(page.getByRole('button', { name: 'View latest readings from Nitrogen dioxide' }).locator('.pollutant-value')).toHaveText('10');
-  await expect(page.locator('main')).not.toContainText(/\u2014|\u2013/);
-});
-
 test('developer menu opens and closes on desktop and mobile, with friendly API URLs', async ({ page }) => {
   await mockApi(page);
   await page.goto('/developers');
@@ -605,91 +390,6 @@ test('developer menu opens and closes on desktop and mobile, with friendly API U
   await expect(page.getByRole('heading', { name: 'Air Quality Data API', exact: true })).toBeVisible();
 });
 
-test('refresh spins until readings and chart finish while preserving displayed readings', async ({ page }) => {
-  let readingCalls = 0, chartCalls = 0, releaseReading, releaseChart;
-  const reading = new Promise(resolve => { releaseReading = resolve; });
-  const chart = new Promise(resolve => { releaseChart = resolve; });
-  await mockApi(page, {
-    readingWait: { 'NO2-CAPS': () => ++readingCalls === 2 ? reading : undefined },
-    seriesWait: () => ++chartCalls === 2 ? chart : undefined,
-  });
-  await page.goto('/');
-  const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
-  await expect(refresh).toBeEnabled();
-  const card = page.getByRole('button', { name: 'View latest readings from Nitrogen dioxide' });
-  await expect(card.locator('.pollutant-value')).toHaveText('10');
-  await refresh.click();
-  await expect(page.getByRole('button', { name: 'Refreshing', exact: true })).toBeDisabled();
-  await expect(card.getByLabel('Refreshing Nitrogen dioxide')).toBeVisible();
-  await expect(card.locator('.pollutant-value')).toHaveText('10');
-  await expect(page.locator('.chart-plot')).toBeVisible();
-  releaseReading();
-  await expect(card.getByLabel('Refreshing Nitrogen dioxide')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Refreshing', exact: true })).toBeDisabled();
-  releaseChart();
-  await expect(refresh).toBeEnabled();
-  expect(chartCalls).toBe(2);
-});
-
-test('automatic refresh uses five minutes and pauses while the page is hidden', async ({ page }) => {
-  let reads = 0;
-  await page.clock.install();
-  await mockApi(page, { readingWait: { 'NO2-CAPS': () => { reads++; } } });
-  await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled();
-  expect(reads).toBe(1);
-  await page.clock.fastForward(60000);
-  expect(reads).toBe(1);
-  await page.clock.fastForward(240001);
-  await expect.poll(() => reads).toBe(2);
-  await page.evaluate(() => {
-    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-    document.dispatchEvent(new Event('visibilitychange'));
-  });
-  await page.clock.fastForward(900000);
-  expect(reads).toBe(2);
-  await page.evaluate(() => {
-    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-    document.dispatchEvent(new Event('visibilitychange'));
-  });
-  await expect.poll(() => reads).toBe(3);
-});
-
-test('a refresh failure has its own message and does not label a recent observation as old', async ({ page }) => {
-  await page.clock.install({ time: new Date('2026-10-07T07:07:00Z') });
-  await mockApi(page);
-  await page.goto('/');
-  const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
-  await expect(refresh).toBeEnabled();
-  await page.route('**/air-quality/v1/observations?**', async route => {
-    const url = new URL(route.request().url());
-    if (url.searchParams.get('instrument') === 'NO2-CAPS') return route.fulfill({ status: 503, json: { error: 'CI-only transient read failure' } });
-    return route.fallback();
-  });
-  await refresh.click();
-  await expect(refresh).toBeEnabled();
-  const card = page.getByRole('button', { name: 'View latest readings from Nitrogen dioxide' });
-  await expect(card).toContainText('Refresh failed. Showing the previous reading.');
-  await expect(card).not.toContainText('Older reading:');
-  await expect(card.locator('.pollutant-value')).toHaveText('10');
-});
-
-test('one transient observation error recovers on retry without a false stale warning', async ({ page }) => {
-  await mockApi(page);
-  let failures = 0;
-  await page.route('**/air-quality/v1/observations?**', async route => {
-    if (new URL(route.request().url()).searchParams.get('instrument') === 'NO2-CAPS' && failures++ === 0)
-      return route.fulfill({ status: 503, json: { error: 'CI-only first-attempt error' } });
-    return route.fallback();
-  });
-  await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled();
-  const card = page.getByRole('button', { name: 'View latest readings from Nitrogen dioxide' });
-  await expect(card.locator('.pollutant-value')).toHaveText('10');
-  await expect(card).not.toContainText('Refresh failed');
-  expect(failures).toBe(2);
-});
-
 test('full export explains its actual rows columns and bytes rather than implying chart averages', async ({ page }) => {
   await mockApi(page);
   const csv = Array.from({ length: 146 }, (_, i) => `column_${i}`).join(',') + '\n' + (Array(146).fill('123.45').join(',') + '\n').repeat(3000);
@@ -698,7 +398,7 @@ test('full export explains its actual rows columns and bytes rather than implyin
     instrument_id: 'SMPS', url: 'http://127.0.0.1:4175/ci-only-wide.csv', filename: 'ci-only-wide.csv', rows: 3000, columns: 146, bytes: size,
   } }));
   await page.route('**/ci-only-wide.csv', route => route.fulfill({ body: csv, contentType: 'text/csv', headers: { 'Content-Disposition': 'attachment; filename="ci-only-wide.csv"' } }));
-  await page.goto('/');
+  await page.goto('/observations');
   await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled();
   const downloaded = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export CSV', exact: true }).click();
