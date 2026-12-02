@@ -102,9 +102,13 @@ function Ridge({ pollutant, values, summary, start }) {
     if (!W || !n) return null;
     const peak = peakIndex(values);
     if (peak < 0) return null;
-    const max = values[peak] * 1.08;
+    const present = values.filter(v => v !== null);
+    const min = Math.min(...present);
+    // CO2 never nears zero; start its ridge just under the lowest hour so changes stay visible.
+    const floor = min > values[peak] * 0.4 ? min - (values[peak] - min) * 0.15 : 0;
+    const max = floor + (values[peak] - floor) * 1.08;
     const x = i => (n === 1 ? 0 : (i / (n - 1)) * W);
-    const y = v => (H - G) - (Math.max(v, 0) / max) * (H - G - 10);
+    const y = v => (H - G) - ((Math.max(v, floor) - floor) / (max - floor)) * (H - G - 10);
     const segments = [];
     let cur = null;
     values.forEach((v, i) => {
@@ -147,11 +151,10 @@ function Ridge({ pollutant, values, summary, start }) {
             <tspan className="an-strong">{formatValue(summary.value, pollutant.decimals)}</tspan> at {hourLabel(summary.hourStart)}
           </text>}
         </>}
-        {!narrow && <text x="32" y="22" className="an-ridge-caption">{pollutant.name} ({pollutant.unit}), hourly averages for the past two weeks</text>}
       </svg>
     );
   }, [W, H, n, values, start, narrow, pollutant, summary]);
-  return <figure className="an-ridge" ref={box}>{svg}{narrow && <figcaption className="an-ridge-caption-narrow">{pollutant.name} ({pollutant.unit}), hourly, past two weeks</figcaption>}</figure>;
+  return <figure className="an-ridge" ref={box}><figcaption className="an-ridge-cap an-pad">{pollutant.name} ({pollutant.unit}), hourly averages for the past two weeks</figcaption>{svg}</figure>;
 }
 
 function Gauge({ pollutant, summary, showLabel }) {
@@ -261,13 +264,13 @@ function DetailChart({ pollutant, values, summary, start }) {
         <path d={path} className="an-line" />
         {single.map(i => <circle key={i} cx={x(i)} cy={y(values[i])} r="2.5" className="an-line-point" />)}
         {peak >= 0 && <>
-          <circle cx={x(peak)} cy={y(values[peak])} r="5" className="an-mark" />
+          <circle cx={x(peak)} cy={y(values[peak])} r="5" className="an-point" />
           <text x={x(peak) + (peakRight ? -12 : 12)} y={y(values[peak]) + 5} textAnchor={peakRight ? 'end' : 'start'} className="an-chart-label">
             <tspan className="an-strong">Highest {formatValue(values[peak], pollutant.decimals)}</tspan>{narrow ? '' : ` at ${hourLabel(peakT)}`}, {dayLabel(peakT)}
           </text>
         </>}
         {summary.value !== null && !narrow && <>
-          <circle cx={x(last)} cy={y(summary.value)} r="6" className="an-mark" />
+          <circle cx={x(last)} cy={y(summary.value)} r="6" className="an-point" />
           <text x={x(last) + 14} y={y(summary.value) - 2} className="an-chart-label an-strong">{formatValue(summary.value, pollutant.decimals)}</text>
           <text x={x(last) + 14} y={y(summary.value) + 16} className="an-tick">{hourLabel(summary.hourStart)}</text>
         </>}
@@ -353,7 +356,39 @@ export default function AirNow({ onNavigate }) {
     });
   }, [state.byId, state.pending, win]);
 
-  const hero = rows[0];
+  const [slideId, setSlideId] = useState('SMPS');
+  const [fading, setFading] = useState(false);
+  // Reduced motion starts paused; Play still lets the reader turn rotation on.
+  const [paused, setPaused] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+  const [held, setHeld] = useState({ hover: false, focus: false });
+  const [reduced, setReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!media) return undefined;
+    const change = () => setReduced(media.matches);
+    media.addEventListener('change', change);
+    return () => media.removeEventListener('change', change);
+  }, []);
+  // Slides are the measurements that loaded; failed requests are skipped.
+  const slides = rows.filter(r => !r.item.failed);
+  const hero = rows.find(r => r.pollutant.id === slideId) || rows[0];
+  const showSlide = useCallback((id, animate = true) => {
+    if (!animate) { setSlideId(id); return; }
+    setFading(true);
+    setTimeout(() => { setSlideId(id); setFading(false); }, 350);
+  }, []);
+  const step = useCallback(dir => {
+    if (!slides.length) return;
+    const i = slides.findIndex(r => r.pollutant.id === slideId);
+    const next = slides[(i + dir + slides.length) % slides.length].pollutant.id;
+    if (next !== slideId) showSlide(next, !reduced);
+  }, [slides, slideId, showSlide, reduced]);
+  const rotating = slides.length > 1 && !paused && !held.hover && !held.focus && !state.loading;
+  useEffect(() => {
+    if (!rotating) return undefined;
+    const timer = setTimeout(() => { if (!document.hidden) step(1); }, 5000);
+    return () => clearTimeout(timer);
+  }, [rotating, step, slideId]);
   const latestAt = rows.reduce((acc, r) => Math.max(acc, r.item.latestAt || 0), 0);
   const delayed = rows.filter(r => r.item.freshness && r.item.freshness !== 'ready');
   const unavailable = rows.filter(r => (r.item.failed && !r.item.loadingRow) || r.item.stale);
@@ -385,8 +420,14 @@ export default function AirNow({ onNavigate }) {
     <div className="airnow">
       <section className="an-hero" aria-labelledby="an-headline">
         <SiteBar active="overview" onNavigate={onNavigate}>
+          <button className="an-bar-action" type="button" onClick={load} disabled={!!state.pending} aria-busy={!!state.pending}>{state.pending ? 'Refreshing' : 'Refresh'}</button>
           <p className="an-stamp">{latestAt ? `Latest reading ${readingStamp(latestAt, win.now)}` : state.loading ? 'Loading readings' : ''}</p>
         </SiteBar>
+        <div className="an-carousel" aria-roledescription="carousel" aria-label="Latest hour by measurement"
+          onMouseEnter={() => setHeld(h => ({ ...h, hover: true }))} onMouseLeave={() => setHeld(h => ({ ...h, hover: false }))}
+          onFocus={() => setHeld(h => ({ ...h, focus: true }))} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setHeld(h => ({ ...h, focus: false })); }}>
+          <div className={`an-slide ${fading ? 'an-fade' : ''}`} role="group" aria-roledescription="slide"
+            aria-label={hero ? `${hero.pollutant.name}, ${Math.max(1, slides.findIndex(r => r.pollutant.id === hero.pollutant.id) + 1)} of ${Math.max(1, slides.length)}` : undefined} aria-live={rotating ? 'off' : 'polite'}>
         <div className="an-pad" id="an-headline">
           <p className="an-eyebrow">{heroState === 'ready' ? `${hero.pollutant.name}, ${hourText}` : 'Des Moines, Washington'}</p>
           <FittedHeadline text={headline} />
@@ -403,6 +444,24 @@ export default function AirNow({ onNavigate }) {
               <dt>Compared with</dt><dd>Every full hour since {dayLabel(win.start)}</dd>
             </dl>}
           </div>
+        </div>
+        {hero && !hero.item.failed && hero.values.some(v => v !== null) && <Ridge pollutant={hero.pollutant} values={hero.values} summary={hero.summary} start={win.start} />}
+        {(!hero || hero.item.failed || !hero.values.some(v => v !== null)) && <div className="an-ridge-placeholder" aria-hidden="true" />}
+          </div>
+          {slides.length > 1 && (
+            <div className="an-dots an-pad">
+              <button type="button" className="an-dot-toggle" onClick={() => setPaused(p => !p)} aria-pressed={paused}>{paused ? 'Play' : 'Pause'}</button>
+              <div className="an-dot-list" role="group" aria-label="Choose a measurement">
+                {slides.map(r => (
+                  <button key={r.pollutant.id} type="button" className="an-dot" aria-label={r.pollutant.name} aria-current={r.pollutant.id === hero?.pollutant.id ? 'true' : undefined}
+                    onClick={() => { setPaused(true); showSlide(r.pollutant.id, !reduced); }} />
+                ))}
+              </div>
+              <span className="an-dot-name">{hero?.pollutant.name}</span>
+            </div>
+          )}
+        </div>
+        <div className="an-pad">
           {(delayed.length > 0 || (unavailable.length > 0 && !state.failed)) && (
             <p className="an-notice" role="status">
               {delayed.length > 0 && `Showing the last published data for ${delayed.map(r => r.pollutant.name.toLowerCase()).join(', ')}; new data is still being prepared. `}
@@ -410,8 +469,6 @@ export default function AirNow({ onNavigate }) {
             </p>
           )}
         </div>
-        {hero && !hero.item.failed && hero.values.some(v => v !== null) && <Ridge pollutant={hero.pollutant} values={hero.values} summary={hero.summary} start={win.start} />}
-        {(!hero || hero.item.failed || !hero.values.some(v => v !== null)) && <div className="an-ridge-placeholder" aria-hidden="true" />}
       </section>
 
       <main>

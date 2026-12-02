@@ -244,3 +244,42 @@ test('Observations and Developers share the masthead and fit a phone screen', as
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
 });
+
+test('the hero moves to the next measurement every five seconds, and pauses', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.goto('/');
+  const eyebrow = page.locator('.an-eyebrow');
+  await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
+  await page.mouse.move(5, 890);
+  await page.clock.fastForward(5400);
+  await expect(eyebrow).toHaveText('Fine particles, 11 PM to 12 AM');
+  await expect(page.locator('.an-slide')).toHaveAttribute('aria-label', 'Fine particles, 2 of 5');
+  await page.getByRole('button', { name: 'Pause' }).click();
+  await page.clock.fastForward(12000);
+  await expect(eyebrow).toHaveText('Fine particles, 11 PM to 12 AM');
+  await page.getByRole('button', { name: 'Carbon dioxide' }).click();
+  await expect(eyebrow).toHaveText('Carbon dioxide, 11 PM to 12 AM');
+  await expect(page.getByRole('button', { name: 'Play' })).toBeVisible();
+});
+
+test('reduced motion starts the hero paused', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time: NOW });
+  await mockNow(page);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Play' })).toBeVisible();
+  await page.clock.fastForward(12000);
+  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+});
+
+test('Refresh reloads every measurement', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  const { requests } = await mockNow(page);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  const before = requests.filter(u => u.pathname.endsWith('/timeseries')).length;
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect.poll(() => requests.filter(u => u.pathname.endsWith('/timeseries')).length).toBe(before + 5);
+  await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+});

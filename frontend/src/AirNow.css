@@ -29,7 +29,7 @@
 /* Hero */
 .an-hero { position: relative; overflow: hidden; background: var(--field); }
 .an-bar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: baseline; padding-top: 20px; padding-bottom: 20px; }
-.an-mark { font-family: var(--cond); font-weight: 700; font-size: 24px; line-height: 26px; text-decoration: none; justify-self: start; }
+.an-mark { white-space: nowrap; font-family: var(--cond); font-weight: 700; font-size: 24px; line-height: 26px; text-decoration: none; justify-self: start; }
 .an-bar nav { display: flex; gap: 32px; }
 .an-bar nav a { color: var(--ink-2); text-decoration: none; }
 .an-bar nav a:hover { color: var(--ink); }
@@ -49,7 +49,7 @@
 .an-meta { display: grid; grid-template-columns: auto 1fr; column-gap: 24px; row-gap: 4px; align-content: start; }
 .an-meta dt { color: var(--ink-2); }
 .an-notice { margin-top: 24px; max-width: 80ch; padding: 10px 14px; background: rgba(255, 255, 255, .55); border-left: 0; font-size: 16px; line-height: 22px; }
-.an-ridge { margin-top: 72px; }
+.airnow .an-ridge { margin-top: 48px; }
 .an-nowrap, .an-bar nav a { white-space: nowrap; }
 .an-ridge svg { display: block; width: 100%; height: auto; }
 .an-ridge text { font-family: var(--text); font-size: 14px; }
@@ -58,10 +58,22 @@
 .an-ridge-day { fill: #fff; text-anchor: middle; }
 .an-ridge-label { fill: var(--ink); }
 .an-ridge-note, .an-ridge-caption { fill: var(--ink-2); }
-.an-ridge-caption-narrow { padding: 8px 20px 12px; font-size: 14px; line-height: 18px; color: var(--ink-2); background: var(--field); }
+.an-ridge-cap { padding-bottom: 8px; font-size: 14px; line-height: 18px; color: var(--ink-2); }
 .an-strong { font-weight: 600; }
 .an-now-dot { fill: var(--field); stroke: var(--ink); stroke-width: 2; }
 .an-ridge-placeholder { height: 120px; margin-top: 40px; border-bottom: 34px solid var(--ink); }
+
+/* Carousel: one measurement at a time in the hero */
+.an-slide { transition: opacity .35s ease; }
+.an-fade { opacity: 0; }
+.an-dots { display: flex; align-items: center; gap: 16px; padding-top: 14px; padding-bottom: 14px; background: var(--ink); color: #fff; font-size: 14px; line-height: 20px; }
+.an-dot-list { display: flex; gap: 10px; }
+.an-dot { all: unset; cursor: pointer; width: 10px; height: 10px; border: 1.5px solid #fff; border-radius: 50%; }
+.an-dot[aria-current='true'] { background: #fff; }
+.an-dot:focus-visible, .an-dot-toggle:focus-visible { outline: 3px solid var(--field); outline-offset: 3px; }
+.an-dot-toggle { all: unset; cursor: pointer; min-width: 44px; text-decoration: underline; text-underline-offset: 3px; }
+.an-dot-name { color: #C9D1DD; }
+@media (prefers-reduced-motion: reduce) { .an-slide { transition: none; } }
 
 /* Sections */
 .an-hour { padding-top: 72px; padding-bottom: 40px; }
@@ -120,7 +132,7 @@
 .an-band { fill: var(--band); opacity: .85; }
 .an-line { fill: none; stroke: var(--deep); stroke-width: 2.5; stroke-linejoin: round; }
 .an-line-point { fill: var(--deep); }
-.an-mark { fill: var(--deep); stroke: #fff; stroke-width: 2; }
+.an-point { fill: var(--deep); stroke: #fff; stroke-width: 2; }
 .an-crosshair { stroke: var(--ink); stroke-opacity: .4; }
 .an-hatch-line-chart { stroke: #E3E8EF; stroke-width: 2; }
 .an-tip { position: absolute; top: 0; transform: translate(-50%, -100%); padding: 6px 10px; background: var(--ink); color: #fff; font-size: 14px; line-height: 18px; white-space: nowrap; pointer-events: none; }
@@ -143,7 +155,7 @@
   .an-bar { grid-template-columns: 1fr auto; row-gap: 12px; }
   .an-bar nav { grid-column: 1 / -1; grid-row: 2; gap: 20px; overflow-x: auto; font-size: 16px; }
   .an-stamp { font-size: 14px; }
-  .an-ridge { margin-top: 32px; }
+  .airnow .an-ridge { margin-top: 28px; }
   .an-eyebrow { margin-top: 20px; font-size: 20px; }
   .an-sub { grid-template-columns: 1fr; gap: 16px; margin-top: 24px; }
   .an-lede { font-size: 18px; line-height: 26px; }
@@ -163,5 +175,5 @@
   .an-inst td, .an-inst th { padding-right: 8px; overflow-wrap: anywhere; }
   .an-links { gap: 16px; }
 }
-@media (max-width: 480px) { .an-nav-anchor { display: none; } }
+@media (max-width: 480px) { .an-nav-anchor { display: none; } .an-bar-end:has(.an-bar-action) .an-stamp { display: none; } }
 @media (prefers-reduced-motion: reduce) { .airnow * { scroll-behavior: auto !important; } }

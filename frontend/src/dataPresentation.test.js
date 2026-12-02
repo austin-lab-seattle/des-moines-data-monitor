@@ -54,3 +54,12 @@ test('UTC observation timestamps keep offsets and normalize only legacy naive UT
   assert.equal(observationTime({ timestamp_iso: '2026-10-07T07:00:00+00:00' }), '2026-10-07T07:00:00+00:00');
   assert.equal(observationTime({ timestamp_iso: '2026-10-07T00:00:00-07:00' }), '2026-10-07T00:00:00-07:00');
 });
+
+test('scientific notation expands without rounding any reported digit', async () => {
+  const { expandExponent } = await import('./dataPresentation.js');
+  assert.equal(expandExponent('2.18239e+3'), '2182.39');
+  assert.equal(expandExponent('4.33643E2'), '433.643');
+  assert.equal(expandExponent('5e3'), '5000');
+  assert.equal(expandExponent('-1.25e-2'), '-0.0125');
+  assert.equal(expandExponent('12.5'), '12.5');
+});
