@@ -99,7 +99,7 @@ role_policy = {
             "Sid": "ReadInstrumentObservationTimes",
             "Effect": "Allow",
             "Action": "s3:GetObject",
-            "Resource": [f"arn:aws:s3:::{BUCKET}/{instrument}/silver/{instrument}_data.csv"
+            "Resource": [f"arn:aws:s3:::{BUCKET}/{instrument}/silver/manifest.json"
                          for instrument in ["BC-MA200", "CO2-LICOR", "NEPH-PM25", "NO2-CAPS", "SMPS"]],
         },
         {
@@ -138,8 +138,6 @@ iam.put_role_policy(
 with tempfile.NamedTemporaryFile(suffix=".zip") as archive:
     with zipfile.ZipFile(archive.name, "w", zipfile.ZIP_DEFLATED) as bundle:
         bundle.write(ROOT / "lambda" / "upload_freshness_monitor.py", "upload_freshness_monitor.py")
-        # Reuse the exact timestamp interpretation used by the dashboard.
-        bundle.write(ROOT / "lambda_api.py", "lambda_api.py")
     zip_bytes = Path(archive.name).read_bytes()
 
 environment = {
