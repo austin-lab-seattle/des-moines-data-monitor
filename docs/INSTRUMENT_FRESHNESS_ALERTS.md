@@ -12,10 +12,14 @@ Two independent checks are made for every instrument:
   least six hours old. Fresh uploads and Silver rebuild modification times do
   not substitute for measurement time.
 
-The monitor packages the dashboard's timestamp parser, including Pacific local
-time and day-first SMPS dates. It scans rows rather than trusting file order.
+Reading time is the newest chunk `last` row key in each instrument's
+partitioned Silver manifest (`{id}/silver/manifest.json`). Row keys are UTC
+observation times, the same values the research export uses for its latest
+reading. The pre-cutover `{id}/silver/{id}_data.csv` files stopped updating at
+the December 2026 partitioned cutover and are not read; reading them caused a
+false stale-reading alert for all instruments six hours after cutover.
 Malformed and future-dated timestamps cannot manufacture freshness. An unchanged
-Silver ETag reuses its previously parsed observation timestamp, not upload time.
+manifest ETag reuses its previously parsed observation timestamp.
 
 Never-reporting instruments stay unarmed, matching the old monitor's behavior.
 Once an instrument has uploads, a missing/unreadable first Silver reading gets
@@ -37,7 +41,7 @@ Run `python scripts/aws/deploy_upload_monitor.py` using the authorized deploymen
 identity for account `213598695875`. Existing sender, recipients and environment
 variables are preserved. Override recipients explicitly using
 `UPLOAD_ALERT_TO_EMAILS` and `UPLOAD_ALERT_CC_EMAILS` (comma-separated addresses).
-The runtime role reads only the five specific Silver CSVs, lists instrument
+The runtime role reads only the five Silver manifests, lists instrument
 Bronze prefixes, writes its monitor state, and sends mail from the configured
 lab address. It never changes measurement data or aggregation.
 
