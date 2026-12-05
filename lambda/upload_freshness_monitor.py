@@ -32,6 +32,11 @@ MANIFEST_LIMIT = 8 * 1024 * 1024
 STALE_AFTER_HOURS = float(os.environ.get("STALE_AFTER_HOURS", "6"))
 if not math.isfinite(STALE_AFTER_HOURS) or STALE_AFTER_HOURS <= 0:
     raise ValueError("STALE_AFTER_HOURS must be a positive finite number")
+STALE_READING_ALERT_EXCLUSIONS = {
+    instrument.strip()
+    for instrument in os.environ.get("STALE_READING_ALERT_EXCLUSIONS", "").split(",")
+    if instrument.strip()
+}
 FROM_EMAIL = os.environ.get("ALERT_FROM_EMAIL", "")
 TO_EMAILS = [
     value.strip()
@@ -185,7 +190,9 @@ def check_instrument(s3, instrument_id, previous, now):
     threshold = timedelta(hours=STALE_AFTER_HOURS)
     if latest_upload and now - latest_upload >= threshold:
         reasons.append("no-upload")
-    if latest and now - latest >= threshold:
+    stale_reading = bool(latest and now - latest >= threshold)
+    stale_reading_suppressed = stale_reading and instrument_id in STALE_READING_ALERT_EXCLUSIONS
+    if stale_reading and not stale_reading_suppressed:
         reasons.append("stale-reading")
     # Once uploads begin, allow six hours for the first Silver observation.
     missing_since = parse_timestamp(previous.get("reading_missing_since"))
@@ -201,6 +208,7 @@ def check_instrument(s3, instrument_id, previous, now):
         armed=armed, alert_active=active,
         status="stale" if active else "waiting-for-first-upload" if not armed else "unknown" if errors else "healthy",
         reasons=reasons, check_errors=errors,
+        stale_reading_suppressed=stale_reading_suppressed,
         last_upload_at=latest_upload.isoformat() if latest_upload else None,
         last_reading_at=latest.isoformat() if latest else None,
         reading_missing_since=missing_since.isoformat() if missing_since else None,
@@ -216,18 +224,20 @@ def notification_text(now, instruments, alerts, recoveries):
         for instrument_id in ids:
             item = instruments[instrument_id]
             lines.extend([f"{label}: {instrument_id}",
-                          f"Reasons: {', '.join(item['reasons']) or 'uploads and readings are fresh'}"])
+                          f"Reasons: {', '.join(item['reasons']) or 'no active freshness alert'}"])
             for name in ["upload", "reading"]:
                 stamp = parse_timestamp(item[f"last_{name}_at"])
                 age = f" ({(now - stamp).total_seconds() / 3600:.1f} hours old)" if stamp else ""
                 lines.append(f"Last confirmed {name} (UTC): {stamp.isoformat() if stamp else 'not available'}{age}")
             if item.get("check_errors"):
                 lines.append("Could not verify: " + ", ".join(item["check_errors"]))
+            if item.get("stale_reading_suppressed"):
+                lines.append("The reading is old; stale-reading notifications are disabled for this instrument.")
             lines.append("")
     lines.extend(["For no-upload: check the field laptop, scheduled uploader, network, collector.log and credentials.",
                   "For stale-reading: check the instrument acquisition/export software and Silver rebuild.",
                   "A new upload or Silver rebuild alone does not prove new observations were collected.",
-                  "This incident will not repeat hourly. A recovery email follows when both checks are fresh."])
+                  "This incident will not repeat hourly. A recovery email follows when the configured checks pass."])
     return "\n".join(lines)
 
 
@@ -244,6 +254,12 @@ def run_monitor(s3, ses, now=None, dry_run=False):
                 "last_upload_key": state.get("last_upload_key"),
                 "alert_active": state.get("status") == "stale",
             }}
+    for instrument_id in STALE_READING_ALERT_EXCLUSIONS:
+        prior = previous.get(instrument_id, {})
+        if prior.get("reasons") == ["stale-reading"]:
+            # Retire a suppressed incident without mailing a false recovery or
+            # hiding a new no-upload incident.
+            previous[instrument_id] = {**prior, "alert_active": False}
     with ThreadPoolExecutor(max_workers=5) as executor:
         checks = {instrument_id: executor.submit(check_instrument, s3, instrument_id,
                   previous.get(instrument_id, {}), now) for instrument_id in INSTRUMENT_IDS}

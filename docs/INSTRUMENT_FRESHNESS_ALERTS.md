@@ -12,6 +12,12 @@ Two independent checks are made for every instrument:
   least six hours old. Fresh uploads and Silver rebuild modification times do
   not substitute for measurement time.
 
+The production monitor sets `STALE_READING_ALERT_EXCLUSIONS=BC-MA200` because
+MA200 exports are uploaded during site visits. The monitor still records BC's
+latest observation and marks an old reading as suppressed. Its no-upload and
+reading-unavailable checks still apply. The variable accepts comma-separated
+instrument IDs and defaults to no exclusions.
+
 Reading time is the newest chunk `last` row key in each instrument's
 partitioned Silver manifest (`{id}/silver/manifest.json`). Row keys are UTC
 observation times, the same values the research export uses for its latest

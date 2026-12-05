@@ -177,6 +177,36 @@ class UploadFreshnessMonitorTests(unittest.TestCase):
         self.assertEqual(["stale-reading"], result["instruments"]["NO2-CAPS"]["reasons"])
         self.assertTrue(result["alert_sent"])
 
+    @mock.patch.object(monitor, "STALE_READING_ALERT_EXCLUSIONS", {"BC-MA200"})
+    def test_excluded_stale_reading_is_recorded_without_alert_or_recovery(self):
+        prior = {"instruments": {"BC-MA200": {"armed": True, "alert_active": True,
+                                             "reasons": ["stale-reading"]}}}
+        s3 = FakeS3([self.bronze(.1, "BC-MA200/bronze/batch.txt"), self.bronze(.1)],
+                    prior, {**self.silver(8, "BC-MA200"), **self.silver(8)})
+        ses = FakeSES()
+        result = monitor.run_monitor(s3, ses, self.now)
+        bc = result["instruments"]["BC-MA200"]
+        self.assertEqual((self.now - timedelta(hours=8)).isoformat(), bc["last_reading_at"])
+        self.assertTrue(bc["stale_reading_suppressed"])
+        self.assertEqual([], bc["reasons"])
+        self.assertEqual(["NO2-CAPS"], result["new_alerts"])
+        self.assertEqual([], result["recoveries"])
+        self.assertNotIn("BC-MA200", ses.messages[0]["Message"]["Body"]["Text"]["Data"])
+
+    @mock.patch.object(monitor, "STALE_READING_ALERT_EXCLUSIONS", {"BC-MA200"})
+    def test_excluded_instrument_still_alerts_and_recovers_for_missing_upload(self):
+        prior = {"instruments": {"BC-MA200": {"armed": True, "alert_active": True,
+                                             "reasons": ["stale-reading"]}}}
+        key = "BC-MA200/bronze/batch.txt"
+        s3, ses = FakeS3([self.bronze(7, key)], prior, self.silver(8, "BC-MA200")), FakeSES()
+        result = monitor.run_monitor(s3, ses, self.now)
+        self.assertEqual(["BC-MA200"], result["new_alerts"])
+        self.assertEqual(["no-upload"], result["instruments"]["BC-MA200"]["reasons"])
+        s3.objects = [self.bronze(.1, key)]
+        recovered = monitor.run_monitor(s3, ses, self.now)
+        self.assertEqual(["BC-MA200"], recovered["recoveries"])
+        self.assertNotIn("uploads and readings are fresh", ses.messages[-1]["Message"]["Body"]["Text"]["Data"])
+
     def test_exactly_six_hours_is_stale_and_no_hourly_repeat(self):
         s3, ses = FakeS3([self.bronze(.1)], silver=self.silver(6)), FakeSES()
         first = monitor.run_monitor(s3, ses, self.now)
