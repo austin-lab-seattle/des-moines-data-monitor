@@ -1911,6 +1911,9 @@ SERIES_DEFAULT_MEASUREMENT = {
 
 # Bound Gold to the primary measurements and the SMPS size metrics already
 # exposed by the dashboard. Other research measurements remain queryable.
+SMPS_BELOW_20_NM = 'Particle number below 20 nm (#/cm³)'
+SMPS_CHANNEL_LOG_WIDTH = 1 / 64
+
 GOLD_MEASUREMENTS = {'BC-MA200': ('Datum ID',
               'Session ID',
               'Data format version',
@@ -2006,7 +2009,8 @@ GOLD_MEASUREMENTS = {'BC-MA200': ('Datum ID',
           'Geo. Mean (nm)',
           'Mode (nm)',
           'Geo. Std. Dev',
-          'Total Concentration (#/cm³)')}
+          'Total Concentration (#/cm³)',
+          SMPS_BELOW_20_NM)}
 GOLD_MAX_BODY_BYTES = 8 * 1024 * 1024
 
 
@@ -2047,6 +2051,29 @@ def is_measurement_column(name):
         return False
     lowered = name.lower()
     return not any(term in lowered for term in MEASUREMENT_BLOCKLIST)
+
+
+def smps_below_20_channels(columns):
+    """Map 64-channel/decade SMPS bin centers to log-widths below 20 nm."""
+    width = SMPS_CHANNEL_LOG_WIDTH
+    cutoff = math.log10(20)
+    centers = sorted((math.log10(float(name)), i) for i, name in enumerate(columns)
+                     if is_float(name) and float(name) > 0)
+    channels = [(center, i) for center, i in centers if center - width / 2 < cutoff]
+    if (not channels or channels[-1][0] + width / 2 < cutoff
+            or any(not math.isclose(right - left, width, abs_tol=0.001)
+                   for (left, _), (right, _) in zip(channels, channels[1:]))):
+        return []
+    # The export reports dN/dlog10(Dp). Assume constant density within the
+    # channel containing the cutoff, and integrate only its overlap.
+    return [(i, min(width, cutoff - center + width / 2)) for center, i in channels]
+
+
+def series_measurement_options(instrument, columns, numeric):
+    options = [column for column in numeric if is_measurement_column(column)]
+    if instrument == 'SMPS' and smps_below_20_channels(columns):
+        options.append(SMPS_BELOW_20_NM)
+    return options
 
 
 def pick_default_measurement(instrument_id, options):
@@ -2097,9 +2124,10 @@ def get_series(event, silver_text=None, materialized=None, quarter_hour=None, nu
         next(data_lines, None)
     # The picker shows only meaningful measurements, but any numeric column can
     # still be requested directly by name via ?measurement=.
-    options = [column for column in numeric if is_measurement_column(column)]
+    options = series_measurement_options(instrument_id, columns, numeric)
     measurement = params.get("measurement")
-    if measurement and (measurement not in numeric or "hhmmss" in measurement.lower()):
+    if measurement and ((measurement not in numeric and measurement not in options)
+                        or "hhmmss" in measurement.lower()):
         return response(400, {"error": "Unknown, non-numeric, or time-only measurement"})
     if not measurement:
         measurement = pick_default_measurement(instrument_id, options)
@@ -2121,8 +2149,11 @@ def get_series(event, silver_text=None, materialized=None, quarter_hour=None, nu
 
     measurements = [measurement]
     if materialized is not None:
-        measurements.extend(name for name in GOLD_MEASUREMENTS[instrument_id] if name in columns and name != measurement)
-    indices = {name: columns.index(name) for name in measurements}
+        measurements.extend(name for name in GOLD_MEASUREMENTS[instrument_id]
+                            if (name in columns or name == SMPS_BELOW_20_NM and name in options)
+                            and name != measurement)
+    indices = {name: columns.index(name) for name in measurements if name != SMPS_BELOW_20_NM}
+    sub20_channels = smps_below_20_channels(columns) if SMPS_BELOW_20_NM in measurements else []
     buckets = {name: {} for name in measurements}
     bounds = {name: {} for name in measurements}
     quarter_buckets = {name: {} for name in measurements} if quarter_hour is not None else None
@@ -2144,6 +2175,12 @@ def get_series(event, silver_text=None, materialized=None, quarter_hour=None, nu
                 values[name] = float(fields[index])
             else:
                 skipped_invalid[name] += 1
+        if sub20_channels:
+            if all(is_float(fields[index]) for index, _ in sub20_channels):
+                values[SMPS_BELOW_20_NM] = math.fsum(float(fields[index]) * width
+                                                   for index, width in sub20_channels)
+            else:
+                skipped_invalid[SMPS_BELOW_20_NM] += 1
         if not values:
             continue
         moment = datetime_for_record(instrument_id, columns, fields, timestamp_index)

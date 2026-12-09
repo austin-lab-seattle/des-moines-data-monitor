@@ -46,12 +46,13 @@ test('the last full hour is ranked against earlier hours and stated plainly', as
   await page.clock.install({ time: NOW });
   const { errors, requests } = await mockNow(page);
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
-  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
+  await expect(page.locator('.an-eyebrow')).toHaveText('SMPS · 11 PM to 12 AM');
   await expect(page.locator('.an-lede')).toHaveText('Particle number averaged 105 per cm³ from 11 PM to 12 AM, lower than 98 percent of the 334 hourly averages since September 23.');
   const row = name => page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name, exact: true }) });
   await expect(row('Fine particles')).toContainText('105.0');
-  await expect(row('Fine particles')).toContainText('Lower than usual');
+  await expect(page.locator('.an-meta')).toContainText('Compared with previous two weeks');
+  await expect(page.locator('body')).not.toContainText(/higher than usual|within usual|lower than usual|near Sea-Tac Airport/i);
   await expect(row('Carbon dioxide').locator('.an-num')).toHaveText('105');
   await expect(page.locator('.an-stamp')).toHaveText('Latest reading 12:06 AM');
   await expect(page.locator('.an-inst tbody tr')).toHaveCount(5);
@@ -68,15 +69,16 @@ test('the last full hour is ranked against earlier hours and stated plainly', as
   expect(errors).toEqual([]);
 });
 
-test('the highest hour and a usual hour use the matching headline', async ({ page }) => {
+test('the pollutant heading stays the same at different percentile ranks', async ({ page }) => {
   await page.clock.install({ time: NOW });
   await mockNow(page, { series: q => ramp(q, 10000) });
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Highest in two weeks.');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
+  await expect(page.locator('.an-lede')).toContainText('higher than all 334 hourly averages');
   await page.unrouteAll();
   await mockNow(page, { series: q => ramp(q, 267) });
   await page.reload();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('About usual.');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
   await expect(page.locator('.an-lede')).toContainText('in the middle half of the 334 hourly averages');
 });
 
@@ -84,7 +86,8 @@ test('CSV holds the API hourly means unrounded with blank missing hours', async 
   await page.clock.install({ time: NOW });
   await mockNow(page, { series: (q, id) => ramp(q, id === 'NO2-CAPS' ? 2.123456789 : 105).filter((_, i) => id !== 'SMPS' || i !== 3) });
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('Air near Sea-Tac.');
+  await expect(page.locator('.an-inst tbody')).not.toContainText('Loading');
+  await expect(page.locator('.an-lede')).toContainText('averaged');
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download hourly averages (CSV)' }).click();
   const csv = (await readFile(await (await download).path(), 'utf8')).trim().split('\n');
@@ -102,7 +105,7 @@ test('a stopped instrument and a failed request do not blank the page', async ({
     seriesStatus: id => id === 'NO2-CAPS' ? 503 : 200,
   });
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
   const row = name => page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name, exact: true }) });
   await expect(row('Black carbon')).toContainText('Not reporting');
   await expect(row('Black carbon')).toContainText('Latest reading Oct 4, 4:56 PM');
@@ -125,10 +128,10 @@ test('a slow instrument does not hold back the others', async ({ page }) => {
   await page.goto('/');
   const row = name => page.locator('.an-b-row').filter({ has: page.getByRole('heading', { name, exact: true }) });
   await expect(row('Carbon dioxide').locator('.an-num')).toHaveText('105');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Air near Sea-Tac.');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
   await expect(page.locator('.an-lede')).toHaveText('Loading the latest hourly averages.');
   release();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  await expect(page.locator('.an-lede')).toContainText('averaged');
 });
 
 test('refresh runs every five minutes, pauses while hidden and keeps values after a failure', async ({ page }) => {
@@ -136,8 +139,8 @@ test('refresh runs every five minutes, pauses while hidden and keeps values afte
   let reads = 0, fail = false;
   await mockNow(page, { seriesStatus: id => { if (id === 'NO2-CAPS') reads++; return id === 'NO2-CAPS' && fail ? 503 : 200; } });
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
-  expect(reads).toBe(1);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
+  await expect.poll(() => reads).toBe(1);
   await page.clock.fastForward(60000);
   expect(reads).toBe(1);
   fail = true;
@@ -177,7 +180,7 @@ test('phone width keeps everything on screen and the headline wraps', async ({ p
   await mockNow(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const lines = await page.getByRole('heading', { level: 1 }).evaluate(el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).fontSize)));
   expect(lines).toBeGreaterThanOrEqual(2);
@@ -188,7 +191,7 @@ test('the desktop headline fills the width without overflowing', async ({ page }
   await mockNow(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
   await page.evaluate(() => document.fonts.ready);
   await expect.poll(() => page.getByRole('heading', { level: 1 }).evaluate(h => {
     const span = h.firstElementChild.getBoundingClientRect().width;
@@ -251,31 +254,31 @@ test('the hero moves to the next measurement every five seconds, with no Play or
   await mockNow(page);
   await page.goto('/');
   const eyebrow = page.locator('.an-eyebrow');
-  await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(eyebrow).toHaveText('SMPS · 11 PM to 12 AM');
   await expect(page.getByRole('button', { name: /^(Play|Pause)$/ })).toHaveCount(0);
   await page.mouse.move(5, 890);
   await page.clock.fastForward(5400);
-  await expect(eyebrow).toHaveText('Fine particles, 11 PM to 12 AM');
+  await expect(eyebrow).toHaveText('NEPH-PM25 · 11 PM to 12 AM');
   await expect(page.locator('.an-slide')).toHaveAttribute('aria-label', 'Fine particles, 2 of 5');
   // Choosing a dot jumps there; rotation carries on from it.
   await page.getByRole('button', { name: 'Carbon dioxide' }).click();
-  await expect(eyebrow).toHaveText('Carbon dioxide, 11 PM to 12 AM');
+  await expect(eyebrow).toHaveText('CO2-LICOR · 11 PM to 12 AM');
   await page.mouse.move(5, 890);
   await page.clock.fastForward(5400);
-  await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(eyebrow).toHaveText('SMPS · 11 PM to 12 AM');
 });
 
 test('keyboard focus in the hero holds the current measurement', async ({ page }) => {
   await page.clock.install({ time: NOW });
   await mockNow(page);
   await page.goto('/');
-  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(page.locator('.an-eyebrow')).toHaveText('SMPS · 11 PM to 12 AM');
   await page.mouse.move(5, 890);
   await page.getByRole('button', { name: 'Refresh' }).focus();
   await page.keyboard.press('Tab');
   await expect(page.locator('.an-carousel :focus-visible')).toHaveCount(1);
   await page.clock.fastForward(12000);
-  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(page.locator('.an-eyebrow')).toHaveText('SMPS · 11 PM to 12 AM');
 });
 
 test('the pointer over the hero holds the current measurement', async ({ page }) => {
@@ -283,13 +286,13 @@ test('the pointer over the hero holds the current measurement', async ({ page })
   await mockNow(page);
   await page.goto('/');
   const eyebrow = page.locator('.an-eyebrow');
-  await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(eyebrow).toHaveText('SMPS · 11 PM to 12 AM');
   await page.locator('.an-carousel').hover();
   await page.clock.fastForward(12000);
-  await expect(eyebrow).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(eyebrow).toHaveText('SMPS · 11 PM to 12 AM');
   await page.mouse.move(5, 890);
   await page.clock.fastForward(5400);
-  await expect(eyebrow).toHaveText('Fine particles, 11 PM to 12 AM');
+  await expect(eyebrow).toHaveText('NEPH-PM25 · 11 PM to 12 AM');
 });
 
 test('reduced motion still rotates, without the fade', async ({ page }) => {
@@ -297,10 +300,10 @@ test('reduced motion still rotates, without the fade', async ({ page }) => {
   await page.clock.install({ time: NOW });
   await mockNow(page);
   await page.goto('/');
-  await expect(page.locator('.an-eyebrow')).toHaveText('Particle number, 11 PM to 12 AM');
+  await expect(page.locator('.an-eyebrow')).toHaveText('SMPS · 11 PM to 12 AM');
   await page.mouse.move(5, 890);
   await page.clock.fastForward(5400);
-  await expect(page.locator('.an-eyebrow')).toHaveText('Fine particles, 11 PM to 12 AM');
+  await expect(page.locator('.an-eyebrow')).toHaveText('NEPH-PM25 · 11 PM to 12 AM');
   await expect(page.locator('.an-slide.an-fade')).toHaveCount(0);
 });
 
@@ -308,8 +311,9 @@ test('Refresh reloads every measurement', async ({ page }) => {
   await page.clock.install({ time: NOW });
   const { requests } = await mockNow(page);
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
-  const before = requests.filter(u => u.pathname.endsWith('/timeseries')).length;
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
+  await expect.poll(() => requests.filter(u => u.pathname.endsWith('/timeseries')).length).toBe(5);
+  const before = 5;
   await page.getByRole('button', { name: 'Refresh' }).click();
   await expect.poll(() => requests.filter(u => u.pathname.endsWith('/timeseries')).length).toBe(before + 5);
   await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled();
@@ -319,7 +323,7 @@ test('a routine rebuild shows nothing, and only a failed update is noted in the 
   await page.clock.install({ time: NOW });
   await mockNow(page, { freshness: id => (id === 'NO2-CAPS' ? 'refreshing' : id === 'CO2-LICOR' ? 'failed' : 'ready') });
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Lower than usual.');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Particle number');
   await expect(page.locator('.an-hero')).not.toContainText(/last published|being prepared|could not refresh/i);
   const status = id => page.locator('.an-inst tbody tr').filter({ hasText: id });
   await expect(status('NO2-CAPS')).toContainText('Reporting');

@@ -3,7 +3,7 @@ import { fetchApiRead } from './apiFetch.js';
 import { DASHBOARD_REFRESH_MS, startVisiblePolling } from './visiblePolling.js';
 import { observationTime } from './dataPresentation.js';
 import {
-  HEADLINE, HOUR_MS, POLLUTANTS, STATUS_TEXT, dayLabel, formatValue, gaps, historyWindow, hourLabel, hourRange,
+  HOUR_MS, POLLUTANTS, STATUS_TEXT, dayLabel, formatValue, gaps, historyWindow, hourLabel, hourRange,
   hourlyCsv, hourlyGrid, lede, longDay, peakIndex, readingStamp, summarize,
 } from './airNow.js';
 import './AirNow.css';
@@ -164,8 +164,8 @@ function Gauge({ pollutant, summary, showLabel }) {
   const d = pollutant.decimals;
   return (
     <div className="an-gauge" role="img"
-      aria-label={`${STATUS_TEXT[summary.status]}. Past two weeks ranged from ${formatValue(summary.min, d)} to ${formatValue(summary.max, d)}; the usual range is ${formatValue(summary.p25, d)} to ${formatValue(summary.p75, d)}.`}>
-      {showLabel && <span className="an-gauge-usual-label">Usual</span>}
+      aria-label={`Past two weeks ranged from ${formatValue(summary.min, d)} to ${formatValue(summary.max, d)}; the middle half ranged from ${formatValue(summary.p25, d)} to ${formatValue(summary.p75, d)}.`}>
+      {showLabel && <span className="an-gauge-usual-label">Middle half</span>}
       <div className="an-gauge-usual" />
       <div className="an-gauge-line" />
       <div className="an-gauge-dot" style={{ '--p': summary.rank.toFixed(3) }} />
@@ -393,7 +393,7 @@ export default function AirNow({ onNavigate }) {
   const negative = rows.some(r => r.summary.value !== null && r.summary.value < 0);
   const hourText = win ? hourRange(win.end - HOUR_MS) : '';
   const heroState = !hero || hero.item.loadingRow || state.loading ? 'loading' : hero.item.failed ? 'failed' : 'ready';
-  const headline = heroState === 'ready' ? HEADLINE[hero.summary.status] : 'Air near Sea-Tac.';
+  const headline = hero?.pollutant.name || POLLUTANTS[0].name;
   const [current, setCurrent] = useState('SMPS');
   const selected = rows.find(r => r.pollutant.id === current) || rows[0];
 
@@ -427,7 +427,7 @@ export default function AirNow({ onNavigate }) {
           <div className={`an-slide ${fading ? 'an-fade' : ''}`} role="group" aria-roledescription="slide"
             aria-label={hero ? `${hero.pollutant.name}, ${Math.max(1, slides.findIndex(r => r.pollutant.id === hero.pollutant.id) + 1)} of ${Math.max(1, slides.length)}` : undefined} aria-live={rotating ? 'off' : 'polite'}>
         <div className="an-pad" id="an-headline">
-          <p className="an-eyebrow">{heroState === 'ready' ? `${hero.pollutant.name}, ${hourText}` : 'Des Moines, Washington'}</p>
+          <p className="an-eyebrow">{heroState === 'ready' ? `${hero.pollutant.id} · ${hourText}` : 'Des Moines, Washington'}</p>
           <FittedHeadline text={headline} />
           <div className="an-sub">
             <p className="an-lede" aria-live="polite">
@@ -438,8 +438,8 @@ export default function AirNow({ onNavigate }) {
             </p>
             {win && <dl className="an-meta">
               <dt>Hour</dt><dd>{longDay(win.end - HOUR_MS)}, {hourText}</dd>
-              <dt>Monitor</dt><dd>Des Moines, Washington, near <span className="an-nowrap">Sea-Tac Airport</span></dd>
-              <dt>Compared with</dt><dd>Every full hour since {dayLabel(win.start)}</dd>
+              <dt>Monitor</dt><dd>Des Moines, Washington</dd>
+              <dt>Compared with previous two weeks</dt><dd>Every full hour since {dayLabel(win.start)}</dd>
             </dl>}
           </div>
         </div>
@@ -454,7 +454,6 @@ export default function AirNow({ onNavigate }) {
                     onClick={() => showSlide(r.pollutant.id, !reduced)} />
                 ))}
               </div>
-              <span className="an-dot-name">{hero?.pollutant.name}</span>
             </div>
           )}
         </div>
@@ -468,7 +467,7 @@ export default function AirNow({ onNavigate }) {
             <h2 id="an-hour-h">The last full hour</h2>
           </div>
           <div className="an-board">
-            <div className="an-b-head" aria-hidden="true"><span>Measurement</span><span>Average, {hourText || 'last full hour'}</span><span>Past two weeks, lowest to highest hour; shaded, the middle half</span><span>Compared with usual</span></div>
+            <div className="an-b-head" aria-hidden="true"><span>Measurement</span><span>Average, {hourText || 'last full hour'}</span><span>Compared with previous two weeks</span><span>Middle half</span></div>
             {rows.length === 0 && <p className="an-board-loading">Loading…</p>}
             {rows.map((r, k) => {
               const p = r.pollutant, s = r.summary;
@@ -482,11 +481,11 @@ export default function AirNow({ onNavigate }) {
                   </div>
                   <Gauge pollutant={p} summary={s} showLabel={k === 0} />
                   <div className="an-b-status">
-                    <p className={`an-st ${['not-reporting', 'unavailable'].includes(s.status) ? 'an-warn' : ''}`}>
-                      {r.item.loadingRow ? 'Loading' : s.status === 'unavailable' ? 'Could not load' : STATUS_TEXT[s.status]}
-                    </p>
+                    {(r.item.loadingRow || STATUS_TEXT[s.status]) && <p className={`an-st ${['not-reporting', 'unavailable'].includes(s.status) ? 'an-warn' : ''}`}>
+                      {r.item.loadingRow ? 'Loading' : STATUS_TEXT[s.status]}
+                    </p>}
                     <p className="an-st-sub">
-                      {s.p25 !== undefined ? `Usual ${formatValue(s.p25, p.decimals)} to ${formatValue(s.p75, p.decimals)}`
+                      {s.p25 !== undefined ? `${formatValue(s.p25, p.decimals)} to ${formatValue(s.p75, p.decimals)}`
                         : r.item.latestAt ? `Latest reading ${readingStamp(r.item.latestAt, win.now)}` : ''}
                     </p>
                   </div>
@@ -511,7 +510,7 @@ export default function AirNow({ onNavigate }) {
           <div id="an-weeks-panel" role="tabpanel" aria-labelledby={`an-tab-${current}`}>
             <div className="an-c-meta">
               <p className="an-c-title">{selected ? <>{selected.pollutant.name}, hourly average <span>({selected.pollutant.unit})</span></> : ''}</p>
-              <p className="an-legend"><span><i className="an-legend-line" />Hourly average</span><span><i />Usual range</span></p>
+              <p className="an-legend"><span><i className="an-legend-line" />Hourly average</span><span><i />Middle half</span></p>
             </div>
             {selected && !selected.item.failed && win && <DetailChart pollutant={selected.pollutant} values={selected.values} summary={selected.summary} start={win.start} />}
             {selected?.item.failed && <p className="an-empty">This measurement could not be loaded.</p>}

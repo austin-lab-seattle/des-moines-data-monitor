@@ -1,4 +1,5 @@
 import json
+import math
 import unittest
 from unittest import mock
 
@@ -27,6 +28,37 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual("Total Concentration (#/cm³)", payload["measurement"])
         self.assertEqual(1, payload["plotted_rows"])
         self.assertEqual(4858.09, payload["series"][0]["v"])
+
+    def test_smps_below_20_integrates_bin_overlap_and_skips_incomplete_scans(self):
+        silver = "\n".join([
+            "DateTime Sample Start,Total Concentration (#/cm³),18.77,19.46,20.17,20.91",
+            "2026-12-08 10:04:00,100,64,128,3200,99999",
+            "2026-12-08 10:05:00,200,64,,3200,99999",
+            "2026-12-08 10:19:00,300,0,0,0,99999",
+        ])
+        measurement = lambda_api.SMPS_BELOW_20_NM
+        event = {"queryStringParameters": {"instrument": "SMPS"}}
+        hourly, quarter = {}, {}
+        baseline = json.loads(lambda_api.get_series(
+            event, silver_text=silver, materialized=hourly, quarter_hour=quarter)["body"])
+        expected = 3 + 3200 * (math.log10(20 / 20.17) + 1 / 128)
+
+        self.assertEqual("Total Concentration (#/cm³)", baseline["measurement"])
+        self.assertEqual(200, baseline["series"][0]["v"])
+        self.assertIn(measurement, baseline["measurements"])
+        self.assertEqual(2, hourly[measurement]["payload"]["plotted_rows"])
+        self.assertEqual(1, hourly[measurement]["payload"]["skipped_invalid_measurement"])
+        self.assertEqual(round(expected / 2, 3), hourly[measurement]["payload"]["series"][0]["v"])
+        self.assertEqual([round(expected, 3), 0], [p["v"] for p in quarter[measurement]["payload"]["series"]])
+        for width, gold in ((60, hourly), (15, quarter)):
+            event["queryStringParameters"].update(measurement=measurement, bucket_minutes=str(width))
+            computed = json.loads(lambda_api.get_series(event, silver_text=silver)["body"])
+            self.assertEqual(gold[measurement]["payload"], computed)
+
+    def test_smps_below_20_is_unavailable_when_the_bin_grid_has_a_gap(self):
+        columns = ["DateTime Sample Start", "Total Concentration (#/cm³)", "18.77", "20.17"]
+        self.assertNotIn(lambda_api.SMPS_BELOW_20_NM,
+                         lambda_api.series_measurement_options("SMPS", columns, columns[1:]))
 
     def test_smps_ambiguous_csv_date_is_day_first(self):
         parsed = lambda_api.datetime_for_instrument("SMPS", "11/08/2026 10:40:50")

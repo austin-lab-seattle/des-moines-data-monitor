@@ -6,8 +6,11 @@ export const INSTRUMENTS = [
   { id: 'BC-MA200', name: 'Black carbon', device: 'MA200', column: 'IR BCc' },
   { id: 'CO2-LICOR', name: 'Carbon dioxide', device: 'LI-COR', column: 'CO2_(umol_mol-1)' },
 ];
+export const SMPS_BELOW_20_NM = 'Particle number below 20 nm (#/cm³)';
+
 const KNOWN = {
   'Total Concentration (#/cm³)': ['Total concentration', 'particles/cm³', 0],
+  [SMPS_BELOW_20_NM]: ['Particle number below 20 nm', 'particles/cm³', 0],
   'Median (nm)': ['Median diameter', 'nm', 1], 'Mean (nm)': ['Mean diameter', 'nm', 1],
   'Geo. Mean (nm)': ['Geometric mean diameter', 'nm', 1], 'Mode (nm)': ['Mode diameter', 'nm', 1],
   'PM2.5 (µg/m³)': ['PM2.5', 'µg/m³', 1], Concentration: ['NO₂ concentration', 'ppb', 1],

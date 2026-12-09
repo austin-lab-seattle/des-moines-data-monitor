@@ -49,7 +49,7 @@
 .an-meta { display: grid; grid-template-columns: auto 1fr; column-gap: 24px; row-gap: 4px; align-content: start; }
 .an-meta dt { color: var(--ink-2); }
 .airnow .an-ridge { margin-top: 48px; }
-.an-nowrap, .an-bar nav a { white-space: nowrap; }
+.an-bar nav a { white-space: nowrap; }
 .an-ridge svg { display: block; width: 100%; height: auto; }
 .an-ridge text { font-family: var(--text); font-size: 14px; }
 .an-ridge-area { fill: var(--deep); }
@@ -70,7 +70,6 @@
 .an-dot { all: unset; cursor: pointer; width: 10px; height: 10px; border: 1.5px solid #fff; border-radius: 50%; }
 .an-dot[aria-current='true'] { background: #fff; }
 .an-dot:focus-visible { outline: 3px solid var(--field); outline-offset: 3px; }
-.an-dot-name { color: #C9D1DD; }
 @media (prefers-reduced-motion: reduce) { .an-slide { transition: none; } }
 
 /* Sections */
