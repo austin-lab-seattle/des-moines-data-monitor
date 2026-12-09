@@ -165,6 +165,8 @@ def prepare_gold(api, instrument, date, source, columns, numeric):
     if result['statusCode'] != 200:
         raise ValueError('Gold aggregation failed')
     expected = set(api.GOLD_MEASUREMENTS[instrument]) & set(columns)
+    if instrument == 'SMPS' and api.smps_below_20_channels(columns):
+        expected.add(api.SMPS_BELOW_20_NM)
     if not expected <= set(hourly) or not expected <= set(quarter):
         raise ValueError('Gold does not cover the dashboard schema')
     return put_blob(api, f'_gold/v1/{instrument}/date={date}',
@@ -635,13 +637,15 @@ def series(api, event):
         if width not in {1, 5, 15, 60}:
             raise BadRequest('bucket_minutes must be one of 1, 5, 15, or 60')
         snapshot, _etag = load(api, instrument)
-        options = [c for c in snapshot['numeric_columns'] if api.is_measurement_column(c)]
+        numeric = snapshot['numeric_columns']
+        options = api.series_measurement_options(instrument, snapshot['columns'], numeric)
         measurement = params.get('measurement') or api.pick_default_measurement(instrument, options)
-        if measurement and (measurement not in snapshot['numeric_columns'] or 'hhmmss' in measurement.lower()):
+        if measurement and ((measurement not in numeric and measurement not in options)
+                            or 'hhmmss' in measurement.lower()):
             raise BadRequest('Unknown, non-numeric, or time-only measurement')
         payload = None
         if width in {15, 60} and measurement in api.GOLD_MEASUREMENTS[instrument]:
-            points, usable = [], True
+            points, usable, invalid = [], True, 0
             for date, part in sorted(snapshot['partitions'].items()):
                 if start is not None and date < start.date().isoformat() or end is not None and date > end.date().isoformat():
                     continue
@@ -655,6 +659,8 @@ def series(api, event):
                     usable = False
                     break
                 payload = metric['payload']
+                if measurement == api.SMPS_BELOW_20_NM:
+                    invalid += payload['skipped_invalid_measurement']
                 for point in payload['series']:
                     # Aggregator bounds are already UTC, unlike naive caller
                     # timestamps, which the API interprets in the site timezone.
@@ -671,25 +677,31 @@ def series(api, event):
                 if not usable:
                     break
             if usable and payload is not None:
-                payload = {**payload, 'series': points, 'plotted_rows': sum(p['n'] for p in points)}
+                payload = {**payload, 'series': points, 'plotted_rows': sum(p['n'] for p in points),
+                           'skipped_invalid_measurement': invalid}
             else:
                 payload = None
         if payload is None:
             api.log_request_diagnostic(event, 'dashboard_query_execution', measurement=measurement,
                                        execution_path='computed')
             with csv_source(api, snapshot, start, end) as source:
-                result = api.get_series(event, silver_text=source, numeric_override=snapshot['numeric_columns'])
+                result = api.get_series(event, silver_text=source, numeric_override=numeric)
             if result['statusCode'] != 200:
                 return result
             payload = json.loads(result['body'])
+            if measurement == api.SMPS_BELOW_20_NM and payload['measurement'] is None:
+                payload.update(measurement=measurement, bucket_minutes=width, aggregation='sample_mean',
+                               plotted_rows=0, skipped_invalid_measurement=0)
             cache = 'partitioned'
         else:
             api.log_request_diagnostic(event, 'dashboard_query_execution', measurement=measurement,
                                        execution_path='gold')
             cache = 'gold-partitioned'
+        if measurement != api.SMPS_BELOW_20_NM:
+            payload['skipped_invalid_measurement'] = sum(
+                p['statistics']['invalid'].get(measurement, 0) for p in snapshot['partitions'].values())
         payload.update(measurements=options, source_rows=snapshot['totals']['unique'],
             skipped_schema_mismatch=0,
-            skipped_invalid_measurement=sum(p['statistics']['invalid'].get(measurement, 0) for p in snapshot['partitions'].values()),
             skipped_no_timestamp=0)
         return with_freshness(api, api._view_response(api.response(200, payload), cache), snapshot, _etag)
     except BadRequest as exc:

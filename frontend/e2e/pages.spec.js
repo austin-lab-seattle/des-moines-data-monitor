@@ -1,11 +1,12 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { SMPS_BELOW_20_NM } from '../src/observationsMeta.js';
 
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
 const NOW = new Date('2026-11-15T21:35:00Z');
 const measurements = {
-  SMPS: ['Total Concentration (#/cm³)', 'Median (nm)', 'Geo. Std. Dev'],
+  SMPS: ['Total Concentration (#/cm³)', 'Median (nm)', 'Geo. Std. Dev', SMPS_BELOW_20_NM],
   'NEPH-PM25': ['PM2.5 (µg/m³)'],
   'NO2-CAPS': ['Concentration', 'Loss', 'Span', 'LastBaseline', 'HHMMSS'],
   'BC-MA200': ['IR BCc', 'IR BC1'],
@@ -59,6 +60,22 @@ test('Observations opens on the public 14 days, hourly, with the API measurement
   await expect(measurement).toHaveValue('Concentration');
   await expect(measurement.locator('option')).toHaveText(['NO₂ concentration (ppb)', 'Loss', 'Span', 'LastBaseline']);
   expect(errors).toEqual([]);
+});
+
+test('SMPS can chart the aggregated concentration below 20 nm', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  const { requests } = await mockApi(page, {
+    series: q => q.get('measurement') === SMPS_BELOW_20_NM
+      ? [{ t: '2026-11-14T12:00:00Z', v: 12.345, n: 60 }]
+      : [],
+  });
+  await page.goto('/observations');
+  const measurement = page.getByLabel('Measurement', { exact: true });
+  await expect(measurement).toHaveValue('Total Concentration (#/cm³)');
+  await measurement.selectOption(SMPS_BELOW_20_NM);
+  await expect(page.getByText('Estimated over the measured size range.', { exact: false })).toBeVisible();
+  await expect(page.locator('.isolated-point')).toHaveCount(1);
+  expect(seriesRequests(requests).at(-1).searchParams.get('measurement')).toBe(SMPS_BELOW_20_NM);
 });
 
 test('zoom fetches 15-minute averages and reset restores the full window', async ({ page }) => {

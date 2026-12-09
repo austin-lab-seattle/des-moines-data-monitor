@@ -77,15 +77,8 @@ export function summarize(values, start) {
 }
 
 export const STATUS_TEXT = {
-  lowest: 'Lowest in two weeks', lower: 'Lower than usual', usual: 'Within usual range',
-  higher: 'Higher than usual', highest: 'Highest in two weeks',
+  unavailable: 'Could not load',
   'no-reading': 'No reading this hour', 'not-reporting': 'Not reporting', 'short-history': 'Too little history to compare',
-};
-
-export const HEADLINE = {
-  lowest: 'Lowest in two weeks.', lower: 'Lower than usual.', usual: 'About usual.',
-  higher: 'Higher than usual.', highest: 'Highest in two weeks.',
-  'no-reading': 'No reading this hour.', 'not-reporting': 'Not reporting.', 'short-history': 'Still collecting.',
 };
 
 export function formatValue(value, decimals) {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PageFrame from './PageFrame.jsx';
-import { INSTRUMENTS, measMeta } from './observationsMeta.js';
+import { INSTRUMENTS, SMPS_BELOW_20_NM, measMeta } from './observationsMeta.js';
 import { fetchApiRead } from './apiFetch.js';
 import { expandExponent, formatReadingValue, observationTime } from './dataPresentation.js';
 import { chartBucketMinutes, chartWindowParams, changeChartZoom, defaultChartWindow } from './chartWindow.js';
@@ -352,6 +352,7 @@ export default function ObservationsPage({ onNavigate }) {
             <div className="act"><button className="btn primary" type="submit">Show</button></div>
           </form>
           <p className={`msg ${formMsg || chart.error ? 'err' : ''}`} role="status">{formMsg || chart.error || chart.warning}</p>
+          {meas === SMPS_BELOW_20_NM && <p className="small">Estimated over the measured size range. The channel crossing 20 nm contributes only its estimated share below 20 nm.</p>}
           <div className="toolbar">
             <div className="grp" role="group" aria-label="Chart zoom">
               <button className="btn" type="button" onClick={() => zoomBy('in')} disabled={windowShown.end - windowShown.start <= HOUR}>Zoom in</button>

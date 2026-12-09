@@ -10,7 +10,7 @@ const isAircraftWorkspace = import.meta.env.DEV && window.location.pathname === 
 const PATHS = { overview: '/', review: '/observations', api: '/developers', aircraft: '/lab/aircraft' };
 const viewFor = path => (isAircraftWorkspace ? 'aircraft' : path === '/developers' ? 'api' : path === '/observations' ? 'review' : 'overview');
 const TITLES = {
-  overview: 'Des Moines Air: air quality near Sea-Tac Airport',
+  overview: 'Des Moines Air: air quality in Des Moines, Washington',
   review: 'Observations | Des Moines Air',
   api: 'Developers | Des Moines Air',
   aircraft: 'Aircraft | Des Moines Air',
